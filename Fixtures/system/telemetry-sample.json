@@ -1,0 +1,73 @@
+{
+  "macos": {
+    "productName": "macOS",
+    "productVersion": "27.2.1",
+    "buildVersion": "26B131",
+    "swiftVersion": "6.4.2",
+    "arch": "arm64"
+  },
+  "memory": {
+    "physicalMemoryBytes": 34359738368,
+    "vmPageSizeBytes": 16384,
+    "activeBytes": 12859899904,
+    "wiredBytes": 3105914880,
+    "compressedBytes": 427065344,
+    "appMemoryBytes": 13127090176,
+    "externalFileCacheBytes": 15661531136,
+    "swap": {
+      "totalBytes": 2147483648,
+      "usedBytes": 1004601344,
+      "availableBytes": 1142882304,
+      "encrypted": true
+    },
+    "sysctlIogpu": {
+      "wiredLimitMiB": 32768,
+      "wiredLwmMiB": 0,
+      "dynamicLwm": 1
+    }
+  },
+  "gpu": {
+    "metal": {
+      "name": "Apple M1 Pro",
+      "hasUnifiedMemory": true,
+      "recommendedMaxWorkingSetSizeBytes": 34359738368,
+      "currentAllocatedSizeBytes": 65536
+    },
+    "ioAccelerator": {
+      "model": "Apple M1 Pro",
+      "gpuCoreCount": 16,
+      "performanceStatistics": {
+        "Device Utilization %": 70,
+        "Renderer Utilization %": 70,
+        "Tiler Utilization %": 70,
+        "Alloc system memory": 2617344000,
+        "In use system memory": 926662656,
+        "In use system memory (driver)": 0,
+        "Allocated PB Size": 62128128,
+        "TiledSceneBytes": 2949120,
+        "SplitSceneCount": 0,
+        "recoveryCount": 0,
+        "lastRecoveryTime": 0
+      }
+    }
+  },
+  "thermal": {
+    "processInfoThermalStateRawValue": 0,
+    "processInfoThermalStateName": "nominal",
+    "iohidThermalSensorCountNoSudo": 64,
+    "sampleIohidSensorNames": [
+      "PMU tdie2",
+      "PMU tdie8",
+      "PMU tdie6",
+      "PMU tdie7",
+      "PMU tdie10"
+    ]
+  },
+  "foundationModels": {
+    "frameworkImportable": true,
+    "availability": "available",
+    "isAvailable": true,
+    "contextSize": 4096,
+    "variantDisplayNameMacOS27": "AFM 3 Core"
+  }
+}

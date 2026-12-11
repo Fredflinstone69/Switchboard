@@ -1,0 +1,11 @@
+{
+  "base_url": "http://127.0.0.1:18434/v1",
+  "api_key": "<REDACTED>",
+  "pid": 48475,
+  "create_time": 1796874292.24608,
+  "start_time": 179687429225,
+  "executable": "/Users/example/.hermes/tools/llamacpp-metal-12969-darwin-arm64/llama-server",
+  "owner_pid": 11272,
+  "owner_create_time": 1796839617.621259,
+  "owner_start_time": 179683961762
+}

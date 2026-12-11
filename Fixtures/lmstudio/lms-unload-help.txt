@@ -1,0 +1,12 @@
+Usage: lms unload [options] [identifier]
+
+Unload a model
+
+Arguments:
+   identifier            The identifier of the model to unload. If not provided and
+                         exactly one model is loaded, it will be unloaded automatically.
+                         Otherwise, you will be prompted to select a model interactively
+                         from a list.
+
+Options:
+   -a, --all             Unload all models

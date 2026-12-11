@@ -1,0 +1,27 @@
+Usage: lms load [options] [model-key]
+
+Load a model
+
+Arguments:
+   model-key                                                             The model key to load. If not provided, enters an interactive mode to select a model.
+
+Options:
+   --engine-config-file <path>                                           Import an engine configuration file. Use trusted files without secrets; contents are readable by users and clients with access to the model's configuration.
+   --no-engine-config-file                                               Use ordinary LM Studio settings for this load.
+   --engine-cwd <path>                                                   Set the engine's current working directory in config-file mode. Defaults to the saved directory or runtime temp, which is removed on unload.
+   --no-engine-cwd                                                       Use the runtime temporary directory for this load.
+   --auto                                                                Automatically choose context length and model placement based on available resources, when supported by the connected backend.
+   --gpu <offload-ratio>                                                 GPU offload ratio. Valid values: "off" (disable GPU), "max" (full offload), or a number between 0 and 1 (e.g., "0.5" for 50% offload). By default, LM Studio automatically determines the optimal offload ratio.
+   -c, --context-length <length>                                         The number of tokens to consider as context when generating text. If not provided, the default value will be used.
+   --parallel <count>                                                    Maximum number of predictions the model can run at a given time. The speed of each individual prediction may decrease with concurrency, but each prediction will start faster and higher total throughput can be achieved.
+   --ttl <seconds>                                                       TTL: If provided, when the model is not used for this number of seconds, it will be unloaded.
+   --speculative-draft-mtp                                               Enable load-time Draft MTP speculative decoding when supported by the model.
+   --no-speculative-draft-mtp                                            Disable load-time Draft MTP speculative decoding.
+   --speculative-draft-simple                                            Enable load-time Draft Simple speculative decoding using --speculative-draft-model.
+   --speculative-draft-model <model>                                     Draft model resource to use with --speculative-draft-simple.
+   --speculative-draft-max-tokens <count>                                Maximum number of draft tokens to generate per speculative decoding step. Requires --speculative-draft-simple or --speculative-draft-mtp.
+   --speculative-draft-min-tokens <count>                                Minimum draft length to consider for speculative decoding. Requires --speculative-draft-simple or --speculative-draft-mtp.
+   --speculative-draft-min-continue-probability <probability>            Continue drafting while token probability is at or above this threshold. Requires --speculative-draft-simple or --speculative-draft-mtp.
+   --identifier <identifier>                                             The identifier to assign to the loaded model. The identifier can be used to refer to the model in the API.
+   --estimate-only                                                       Calculate an estimate of the resources required to load the model. Does not load the model.
+   -y, --yes                                                             Automatically approve all prompts. Useful for scripting. If there are multiple models matching the model key, the model will be loaded on the preferred device (if set), or the first matching model will be loaded.

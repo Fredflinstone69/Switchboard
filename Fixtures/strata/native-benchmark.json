@@ -1,0 +1,12 @@
+{
+  "summary": "Measured benchmark complete.",
+  "at": "2026-12-04T05:03:49.134Z",
+  "model": "q2_0",
+  "durationMs": 38816,
+  "tokensIn": 66,
+  "tokensOut": 200,
+  "outputTps": 6.3,
+  "promptTps": 9.1,
+  "source": "engine",
+  "settings": "Greedy · thinking off · up to 200 output tokens"
+}

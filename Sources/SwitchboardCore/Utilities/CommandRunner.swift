@@ -45,7 +45,25 @@ public extension CommandRunnerProtocol {
     }
 }
 
-/// Default `Process`-based command runner that executes binaries directly (never via `/bin/sh -c`).
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+    }
+
+    func snapshot() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+
+/// Default `Process`-based command runner that executes binaries directly (never via `/bin/sh -c`)
+/// and drains stdout/stderr pipes concurrently while running to prevent POSIX pipe-buffer deadlocks.
 public struct SystemCommandRunner: CommandRunnerProtocol, Sendable {
     public init() {}
 
@@ -77,6 +95,33 @@ public struct SystemCommandRunner: CommandRunnerProtocol, Sendable {
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
 
+            let stdoutBox = LockedDataBox()
+            let stderrBox = LockedDataBox()
+            let drainGroup = DispatchGroup()
+
+            let stdoutHandle = stdoutPipe.fileHandleForReading
+            let stderrHandle = stderrPipe.fileHandleForReading
+
+            drainGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { drainGroup.leave() }
+                while true {
+                    let chunk = stdoutHandle.availableData
+                    if chunk.isEmpty { break }
+                    stdoutBox.append(chunk)
+                }
+            }
+
+            drainGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { drainGroup.leave() }
+                while true {
+                    let chunk = stderrHandle.availableData
+                    if chunk.isEmpty { break }
+                    stderrBox.append(chunk)
+                }
+            }
+
             let timeoutTask: Task<Void, Never>? = timeoutSeconds.map { seconds in
                 Task {
                     try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
@@ -88,21 +133,26 @@ public struct SystemCommandRunner: CommandRunnerProtocol, Sendable {
 
             process.terminationHandler = { proc in
                 timeoutTask?.cancel()
-                let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                let outStr = String(data: outData, encoding: .utf8) ?? ""
-                let errStr = String(data: errData, encoding: .utf8) ?? ""
-                continuation.resume(returning: CommandOutput(
-                    exitCode: proc.terminationStatus,
-                    stdout: outStr,
-                    stderr: errStr
-                ))
+                drainGroup.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                    let outStr = String(data: stdoutBox.snapshot(), encoding: .utf8) ?? ""
+                    let errStr = String(data: stderrBox.snapshot(), encoding: .utf8) ?? ""
+                    continuation.resume(returning: CommandOutput(
+                        exitCode: proc.terminationStatus,
+                        stdout: outStr,
+                        stderr: errStr
+                    ))
+                }
             }
 
             do {
                 try process.run()
+                // Close parent's write ends so EOF is delivered cleanly when child exits
+                try? stdoutPipe.fileHandleForWriting.close()
+                try? stderrPipe.fileHandleForWriting.close()
             } catch {
                 timeoutTask?.cancel()
+                try? stdoutPipe.fileHandleForWriting.close()
+                try? stderrPipe.fileHandleForWriting.close()
                 continuation.resume(throwing: SwitchboardError.commandFailed(
                     executable: executable,
                     exitCode: -1,

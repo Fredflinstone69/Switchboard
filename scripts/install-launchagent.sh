@@ -6,7 +6,7 @@ set -euo pipefail
 # over native NSXPCConnection without requiring Xcode.app or SMAppService code-signing.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_BUNDLE="${1:-${ROOT_DIR}/dist/Switchboard.app}"
+APP_BUNDLE="${1:-${ROOT_DIR}/build/Switchboard.app}"
 HELPER_BIN="${APP_BUNDLE}/Contents/MacOS/SwitchboardHelper"
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 PLIST_PATH="${LAUNCH_AGENTS_DIR}/com.switchboard.helper.plist"

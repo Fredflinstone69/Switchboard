@@ -1,3 +1,4 @@
+#if canImport(GRDB)
 import Foundation
 import GRDB
 
@@ -547,3 +548,4 @@ struct AppSettingRow: Codable, FetchableRecord, PersistableRecord, Sendable {
         case updatedAt = "updated_at"
     }
 }
+#endif

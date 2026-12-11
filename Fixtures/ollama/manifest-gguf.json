@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+  "config": {
+    "mediaType": "application/vnd.docker.container.image.v1+json",
+    "digest": "sha256:9f345f3f490779f7f0251d6fc07547633d869a6e4dbabfa88c7a7430341170f1",
+    "size": 158
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.ollama.image.model",
+      "digest": "sha256:4ab6bdf8a9008869abf1630fb92d04b5439805f96b56692962fa240b1d439977",
+      "size": 15676553472,
+      "from": "orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored:mix-15.7g"
+    },
+    {
+      "mediaType": "application/vnd.ollama.image.params",
+      "digest": "sha256:906ee87bde6cff7bf3c3b1550f55cbbec261e027187fbb9f511f908ffc418334",
+      "size": 114
+    },
+    {
+      "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+      "digest": "sha256:a5bbc3658ae22940e9759db911bfd5a1c77f78deab65c34508575c5a1ebdb329",
+      "size": 659
+    }
+  ],
+  "runner": "llamacpp",
+  "format": "gguf"
+}
