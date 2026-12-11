@@ -1,0 +1,117 @@
+name: Switchboard
+options:
+  bundleIdPrefix: com.switchboard
+  deploymentTarget:
+    macOS: "15.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+packages:
+  SwitchboardPackages:
+    path: .
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  SwitchboardHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/SwitchboardHelper
+    dependencies:
+      - package: SwitchboardPackages
+        product: SwitchboardCore
+      - package: SwitchboardPackages
+        product: SwitchboardAdapters
+      - package: SwitchboardPackages
+        product: SwitchboardVault
+      - package: SwitchboardPackages
+        product: SwitchboardRouter
+    settings:
+      base:
+        PRODUCT_NAME: SwitchboardHelper
+        PRODUCT_BUNDLE_IDENTIFIER: com.switchboard.helper
+        CODE_SIGN_ENTITLEMENTS: Resources/SwitchboardHelper/SwitchboardHelper.entitlements
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_FILE: Resources/SwitchboardHelper/Info.plist
+
+  Switchboard:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/SwitchboardApp
+    dependencies:
+      - package: SwitchboardPackages
+        product: SwitchboardCore
+      - package: SwitchboardPackages
+        product: SwitchboardUI
+      - package: SwitchboardPackages
+        product: SwitchboardAdapters
+      - package: SwitchboardPackages
+        product: SwitchboardVault
+      - package: SwitchboardPackages
+        product: SwitchboardRouter
+      - target: SwitchboardHelper
+        embed: false
+        codeSign: false
+    postBuildScripts:
+      - name: Embed SwitchboardHelper and LaunchAgent Plist
+        script: |
+          set -euo pipefail
+          HELPER_SRC="${BUILT_PRODUCTS_DIR}/SwitchboardHelper"
+          HELPER_DST="${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/SwitchboardHelper"
+          if [ -f "${HELPER_SRC}" ]; then
+            cp -f "${HELPER_SRC}" "${HELPER_DST}"
+            chmod 755 "${HELPER_DST}"
+          fi
+          LAUNCH_AGENTS_DIR="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents"
+          mkdir -p "${LAUNCH_AGENTS_DIR}"
+          cp -f "${SRCROOT}/Resources/SwitchboardHelper/com.switchboard.helper.plist" "${LAUNCH_AGENTS_DIR}/com.switchboard.helper.plist"
+    settings:
+      base:
+        PRODUCT_NAME: Switchboard
+        PRODUCT_BUNDLE_IDENTIFIER: com.switchboard.app
+        INFOPLIST_FILE: Resources/SwitchboardApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/SwitchboardApp/SwitchboardApp.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+
+  SwitchboardTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/SwitchboardCoreTests
+      - path: Tests/SwitchboardAdaptersTests
+      - path: Tests/SwitchboardVaultTests
+      - path: Tests/SwitchboardRouterTests
+      - path: Tests/SwitchboardUITests
+    dependencies:
+      - package: SwitchboardPackages
+        product: SwitchboardCore
+      - package: SwitchboardPackages
+        product: SwitchboardAdapters
+      - package: SwitchboardPackages
+        product: SwitchboardVault
+      - package: SwitchboardPackages
+        product: SwitchboardRouter
+      - package: SwitchboardPackages
+        product: SwitchboardUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.switchboard.tests
+
+schemes:
+  Switchboard:
+    build:
+      targets:
+        SwitchboardHelper: all
+        Switchboard: all
+        SwitchboardTests: [test]
+    test:
+      targets:
+        - SwitchboardTests

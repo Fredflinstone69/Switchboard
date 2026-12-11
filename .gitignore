@@ -1,0 +1,28 @@
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/xcuserdata/
+DerivedData/
+build/
+dist/
+*.xcuserstate
+*.moved-aside
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local runtime DB / logs / secrets
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.local
+secrets/
+
+# Editor
+.vscode/
+.idea/
