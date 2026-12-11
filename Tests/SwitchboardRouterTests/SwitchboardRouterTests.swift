@@ -478,6 +478,58 @@ struct MemoryGovernorTests {
         #expect(estimate.totalEstimatedBytes == estimate.weightsBytes + estimate.kvCacheBytes + estimate.overheadBytes)
     }
 
+    @Test("Default context caps huge training context (262K) for 4B model when options.contextLength is nil")
+    func hugeTrainingContextCappedByDefault() async throws {
+        let db = try DatabaseManager(inMemory: true)
+        let qwen4B = ModelRef(
+            engineID: .ollama,
+            engineModelID: "qwen3.5:4b",
+            format: .ollamaTensor,
+            sizeBytes: 3_970_000_000,
+            parameterCountBillions: 4.5,
+            quantization: "nvfp4",
+            contextLength: 262_144
+        )
+        let ollama = MockEngineAdapter(id: .ollama, availableModels: [qwen4B])
+        let reg = MockEngineRegistry([ollama])
+        let monitor = MockSystemMonitor(
+            profile: HardwareProfile(
+                chipName: "Apple M1 Pro",
+                totalMemoryBytes: 32 * Self.gib,
+                recommendedMaxWorkingSetBytes: 24 * Self.gib,
+                cpuPerformanceCores: 8,
+                cpuEfficiencyCores: 2,
+                gpuCores: 16,
+                macOSVersion: "27.2.1"
+            ),
+            metrics: SystemMetrics(totalMemoryBytes: 32 * Self.gib, usedMemoryBytes: 15 * Self.gib, availableMemoryBytes: 17 * Self.gib)
+        )
+        let governor = MemoryGovernorService(database: db, registry: reg, systemMonitor: monitor)
+        try await governor.updatePolicy(MemoryPolicy(enforcementMode: .refuse, safetyReserveBytes: 4 * Self.gib, maxAIMemoryRatio: 0.75))
+
+        // Nil caller context -> capped at 8192 instead of 262,144, so 4B model comfortably fits and is allowed
+        let defaultEstimate = await governor.estimateMemory(for: qwen4B, contextLength: nil)
+        #expect(defaultEstimate.contextLength == 8192)
+        #expect(defaultEstimate.totalEstimatedBytes < 7 * Self.gib)
+
+        let decision = try await governor.evaluateLoad(model: qwen4B, options: ModelLoadOptions(contextLength: nil))
+        if case .allow(let est) = decision {
+            #expect(est.contextLength == 8192)
+        } else {
+            Issue.record("Expected .allow for 4B model with nil options.contextLength, got \(decision)")
+        }
+
+        // Explicit caller context is still honored verbatim
+        let explicitEstimate = await governor.estimateMemory(for: qwen4B, contextLength: 65_536)
+        #expect(explicitEstimate.contextLength == 65_536)
+        #expect(explicitEstimate.kvCacheBytes > defaultEstimate.kvCacheBytes)
+
+        // Unnamespaced candidate resolution does NOT copy huge training contextLength into RouteTarget
+        let router = SmartRouterServer(database: db, registry: reg, memoryGovernor: governor)
+        let candidates = try await router.resolveRouteCandidates(for: "qwen3.5:4b")
+        #expect(candidates.first?.contextLength == nil)
+    }
+
     @Test("LRU eviction ordering and ask / autoUnloadLRU / refuse policies")
     func policiesAndLRUEviction() async throws {
         let db = try DatabaseManager(inMemory: true)

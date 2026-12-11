@@ -786,4 +786,69 @@ struct SwitchboardVaultTests {
         #expect(plan.actions.isEmpty)
         #expect(!plan.blockedItems.isEmpty)
     }
+
+    // MARK: 10. Ollama Projector Boundary Validation & Undo Journal Logging
+
+    @Test("ZeroCopyLinker enforces path boundary and logs undo journal entry for Ollama projector blobs")
+    func ollamaProjectorBoundaryAndUndoJournal() async throws {
+        let tmp = try makeTempDir("ollama-projector-safety")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let db = try DatabaseManager(inMemory: true)
+        let hasher = BackgroundHasher(database: db)
+        let linker = ZeroCopyLinker(
+            database: db,
+            hasher: hasher,
+            scannerConfig: VaultScannerConfiguration(homeDirectory: tmp),
+            backupsDirectory: tmp.appendingPathComponent("Backups", isDirectory: true),
+            engineRunningChecker: { _ in false }
+        )
+
+        let ggufURL = tmp.appendingPathComponent("vision-model.gguf")
+        let projURL = tmp.appendingPathComponent("mmproj-f16.gguf")
+        try SyntheticGGUFBuilder.makeGGUF(name: "VisionModel", trailingPayloadBytes: 256 * 1024).write(to: ggufURL)
+        try SyntheticGGUFBuilder.makeGGUF(architecture: "clip", name: "mmproj", fileType: 1, sizeLabel: nil, trailingPayloadBytes: 128 * 1024).write(to: projURL)
+
+        let ollamaRoot = tmp.appendingPathComponent(".ollama/models", isDirectory: true)
+
+        // 1. Disallowed projectorPath outside $HOME must throw protectedPathViolation before any mutation!
+        await #expect(throws: SwitchboardError.self) {
+            _ = try await linker.registerWithOllama(
+                ggufPath: ggufURL.path,
+                modelName: "bad-vision:latest",
+                ollamaModelsRoot: ollamaRoot,
+                projectorPath: "/etc/hosts"
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: ollamaRoot.appendingPathComponent("blobs").path))
+
+        // 2. Valid projectorPath clones projector blob and records committed undo_journal entry!
+        let reg = try await linker.registerWithOllama(
+            ggufPath: ggufURL.path,
+            modelName: "good-vision:latest",
+            ollamaModelsRoot: ollamaRoot,
+            projectorPath: projURL.path
+        )
+
+        let journalEntries = try await db.fetchUndoEntries(batchID: reg.batchID)
+        let projJournal = try #require(journalEntries.first(where: { $0.sourcePath == projURL.path }))
+        #expect(projJournal.status == .committed)
+        #expect(projJournal.operation == .ollamaImport)
+        #expect(projJournal.metadataJSON?.contains("ollama_projector_blob") == true)
+        #expect(FileManager.default.fileExists(atPath: projJournal.destinationPath))
+
+        // 3. Rollback removes the cloned projector blob and marks the journal entry rolledBack!
+        let reclaim = ReclaimDiskService(
+            database: db,
+            hasher: hasher,
+            linker: linker,
+            backupsDirectory: tmp.appendingPathComponent("Backups", isDirectory: true),
+            engineRunningChecker: { _ in false }
+        )
+        let rolledBack = try await reclaim.rollback(batchID: reg.batchID)
+        #expect(rolledBack.contains(where: { $0.id == projJournal.id && $0.status == .rolledBack }))
+        #expect(!FileManager.default.fileExists(atPath: projJournal.destinationPath))
+        // Original projector source file remains intact!
+        #expect(FileManager.default.fileExists(atPath: projURL.path))
+    }
 }

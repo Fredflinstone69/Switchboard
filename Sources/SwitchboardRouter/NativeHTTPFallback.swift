@@ -586,7 +586,7 @@ public struct Application<Context: Sendable>: Sendable {
         case .buffer(let buf):
             var head = "HTTP/1.1 \(response.status.code) \(response.status.reasonPhrase)\r\n"
             for field in response.headers.allFields {
-                if field.name == .contentLength || field.name == .transferEncoding { continue }
+                if field.name == .contentLength || field.name == .transferEncoding || field.name == .connection { continue }
                 head += "\(field.name.rawName): \(field.value)\r\n"
             }
             head += "Content-Length: \(buf.storage.count)\r\n"
@@ -598,7 +598,7 @@ public struct Application<Context: Sendable>: Sendable {
         case .stream(let stream):
             var head = "HTTP/1.1 \(response.status.code) \(response.status.reasonPhrase)\r\n"
             for field in response.headers.allFields {
-                if field.name == .contentLength || field.name == .transferEncoding { continue }
+                if field.name == .contentLength || field.name == .transferEncoding || field.name == .connection { continue }
                 head += "\(field.name.rawName): \(field.value)\r\n"
             }
             head += "Transfer-Encoding: chunked\r\n"

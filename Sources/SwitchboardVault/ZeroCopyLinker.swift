@@ -247,6 +247,9 @@ public actor ZeroCopyLinker: CloneLinkServiceProtocol {
         let rootURL = ollamaModelsRoot ?? VaultScanner(configuration: scannerConfig).resolveOllamaModelsRoot()
         try validatePathBoundary(ggufPath, approvedRoots: approved, allowProtected: true)
         try validatePathBoundary(rootURL.path, approvedRoots: approved, allowProtected: false)
+        if let projectorPath {
+            try validatePathBoundary(projectorPath, approvedRoots: approved, allowProtected: true)
+        }
 
         guard FileManager.default.fileExists(atPath: ggufPath) else {
             throw SwitchboardError.modelNotFound(ggufPath)
@@ -315,12 +318,37 @@ public actor ZeroCopyLinker: CloneLinkServiceProtocol {
         if let projectorPath, FileManager.default.fileExists(atPath: projectorPath) {
             let projDigest = try await hasher.sha256(forFileAt: projectorPath)
             let projBlobURL = blobsDir.appendingPathComponent("sha256-\(projDigest)")
+            let projSourceSize = VaultScanner.fileStat(atPath: projectorPath)?.sizeBytes ?? 0
             if !FileManager.default.fileExists(atPath: projBlobURL.path) {
                 let projStrategy = preferredStrategy(from: projectorPath, to: projBlobURL.path, targetEngineID: .ollama)
-                try ensureParentDirectoryExists(for: projBlobURL.path)
-                try performRawCloneOrLink(from: projectorPath, to: projBlobURL.path, strategy: projStrategy)
+                var projEntry = UndoJournalEntry(
+                    batchID: batchID,
+                    operation: .ollamaImport,
+                    sourcePath: projectorPath,
+                    destinationPath: projBlobURL.path,
+                    sha256: projDigest,
+                    bytesAffected: projSourceSize,
+                    status: .pending,
+                    metadataJSON: encodeMetadata([
+                        "artifact": "ollama_projector_blob",
+                        "model_name": modelName,
+                        "strategy": projStrategy.rawValue,
+                    ])
+                )
+                try await database.recordUndoEntry(projEntry)
+                do {
+                    try ensureParentDirectoryExists(for: projBlobURL.path)
+                    try performRawCloneOrLink(from: projectorPath, to: projBlobURL.path, strategy: projStrategy)
+                    projEntry.status = .committed
+                    try await database.recordUndoEntry(projEntry)
+                } catch {
+                    projEntry.status = .failed
+                    projEntry.errorMessage = error.localizedDescription
+                    try? await database.recordUndoEntry(projEntry)
+                    throw error
+                }
             }
-            let projSize = VaultScanner.fileStat(atPath: projBlobURL.path)?.sizeBytes ?? 0
+            let projSize = VaultScanner.fileStat(atPath: projBlobURL.path)?.sizeBytes ?? projSourceSize
             projectorLayerJSON = [
                 "mediaType": "application/vnd.ollama.image.projector",
                 "digest": "sha256:\(projDigest)",
@@ -399,10 +427,17 @@ public actor ZeroCopyLinker: CloneLinkServiceProtocol {
                 metadataJSON: encodeMetadata(["artifact": "ollama_config_blob"])
             )
             try await database.recordUndoEntry(configEntry)
-            try ensureParentDirectoryExists(for: configBlobURL.path)
-            try configData.write(to: configBlobURL, options: .atomic)
-            configEntry.status = .committed
-            try await database.recordUndoEntry(configEntry)
+            do {
+                try ensureParentDirectoryExists(for: configBlobURL.path)
+                try configData.write(to: configBlobURL, options: .atomic)
+                configEntry.status = .committed
+                try await database.recordUndoEntry(configEntry)
+            } catch {
+                configEntry.status = .failed
+                configEntry.errorMessage = error.localizedDescription
+                try? await database.recordUndoEntry(configEntry)
+                throw error
+            }
 
             var layers: [[String: Any]] = [
                 [

@@ -272,7 +272,10 @@ public actor MemoryGovernorService: MemoryGovernorProtocol {
         kvCacheQuantization: String? = nil,
         architecture: ModelArchitectureSpec? = nil
     ) -> MemoryEstimate {
-        let ctx = max(512, contextLength ?? model.contextLength ?? 8192)
+        // When caller omits an explicit context length, cap the default runtime estimate
+        // to 8192 tokens rather than using a model's max training context (e.g. 262,144+).
+        let effectiveContext = contextLength ?? min(model.contextLength ?? 8192, 8192)
+        let ctx = max(512, effectiveContext)
 
         // Apple Foundation Models are system-managed by macOS with minimal app footprint.
         if model.format == .appleFoundation || model.engineID == .appleFoundationModels {

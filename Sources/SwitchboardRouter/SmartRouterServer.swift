@@ -515,7 +515,7 @@ public actor SmartRouterServer: SmartRouterProtocol {
                     engineID: ref.engineID,
                     modelID: ref.engineModelID,
                     namespacedID: ref.namespacedID,
-                    contextLength: ref.contextLength,
+                    contextLength: nil,
                     priority: idx
                 )
             }
