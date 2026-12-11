@@ -233,4 +233,62 @@ struct SwitchboardCoreTests {
         let decoded = SwitchboardIPCCodec.fromNSError(nsErr)
         #expect(decoded == original)
     }
+
+    @Test("EngineInstallCatalog covers all 18 EngineIDs with valid Apple Silicon install specs")
+    func engineInstallCatalogCoverage() {
+        let specs = EngineInstallCatalog.allSpecs
+        let allIDs = EngineInstallCatalog.allKnownEngineIDs
+        #expect(allIDs.count == 18)
+        #expect(specs.count == allIDs.count)
+
+        let specIDs = Set(specs.map(\.engineID))
+        #expect(specIDs == Set(allIDs))
+
+        for spec in specs {
+            #expect(!spec.displayName.isEmpty)
+            #expect(!spec.summary.isEmpty)
+            #expect(spec.downloadURL.hasPrefix("https://"))
+            #expect(!spec.supportedFormats.isEmpty)
+            if spec.supportsAutomatedInstall {
+                #expect(spec.commandPreview?.isEmpty == false)
+            }
+        }
+
+        #expect(EngineInstallCatalog.spec(for: .ollama)?.installMethod == .homebrewCask("ollama"))
+        #expect(EngineInstallCatalog.spec(for: .llamaCpp)?.installMethod == .homebrewFormula("llama.cpp"))
+        #expect(EngineInstallCatalog.spec(for: .mlxLM)?.installMethod == .uvTool("mlx-lm"))
+        #expect(EngineInstallCatalog.spec(for: .appleFoundationModels)?.installMethod == .builtInMacOS)
+        #expect(EngineInstallCatalog.spec(for: .huggingFaceCache)?.supportsAutomatedInstall == true)
+        #expect(EngineInstallCatalog.spec(for: .oMLX)?.commandPreview?.contains("jundot/omlx") == true)
+    }
+
+    @Test("InstallerIPCRequest and EngineInstallJob round-trip cleanly via SwitchboardIPCCodec")
+    func installerIPCRoundTrip() throws {
+        let req = InstallerIPCRequest.install(engineID: .whisperCpp)
+        let reqData = try SwitchboardIPCCodec.encode(req)
+        let decodedReq = try SwitchboardIPCCodec.decode(InstallerIPCRequest.self, from: reqData)
+        if case .install(let engineID) = decodedReq {
+            #expect(engineID == .whisperCpp)
+        } else {
+            Issue.record("Expected .install request")
+        }
+
+        let job = EngineInstallJob(
+            id: "job-1",
+            engineID: .whisperCpp,
+            status: .running,
+            command: "brew install whisper-cpp",
+            outputLog: "$ brew install whisper-cpp\n==> Downloading…\n"
+        )
+        let respData = try SwitchboardIPCCodec.encode(InstallerIPCResponse.job(job))
+        let decodedResp = try SwitchboardIPCCodec.decode(InstallerIPCResponse.self, from: respData)
+        if case .job(let decodedJob) = decodedResp {
+            #expect(decodedJob.id == "job-1")
+            #expect(decodedJob.engineID == .whisperCpp)
+            #expect(decodedJob.status == .running)
+            #expect(decodedJob.command == "brew install whisper-cpp")
+        } else {
+            Issue.record("Expected .job response")
+        }
+    }
 }

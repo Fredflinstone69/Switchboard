@@ -138,6 +138,25 @@ public enum SwitchboardFormatters {
 
     // MARK: - Engine Status Presentation
 
+    /// Formats an engine endpoint cleanly without locale thousands separators on port numbers,
+    /// and labels in-process engines such as Apple Foundation Models (`port == 0`) as `In-Process (macOS)`.
+    public static func formatEngineEndpoint(_ endpoint: EngineEndpoint?, engineID: EngineID) -> String? {
+        guard let endpoint else { return nil }
+        if endpoint.port == 0 || engineID == .appleFoundationModels {
+            return "In-Process (macOS)"
+        }
+        return "\(endpoint.host):\(String(endpoint.port))"
+    }
+
+    /// Formats a compact port badge for menu bar rows without locale thousands separators.
+    public static func formatEndpointPortBadge(_ endpoint: EngineEndpoint?, engineID: EngineID) -> String? {
+        guard let endpoint else { return nil }
+        if endpoint.port == 0 || engineID == .appleFoundationModels {
+            return "In-Process (macOS)"
+        }
+        return ":\(String(endpoint.port))"
+    }
+
     public static func engineStateLabel(_ status: EngineStatus) -> String {
         switch status.state {
         case .running:

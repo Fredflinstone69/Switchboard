@@ -231,8 +231,8 @@ public struct DashboardView: View {
                     .font(.caption)
                     .foregroundStyle(engine.apiServing ? .green : (engine.daemonRunning ? .orange : .secondary))
 
-                    if let endpoint = engine.endpoint {
-                        Text("\(endpoint.host):\(endpoint.port)")
+                    if let endpointLabel = SwitchboardFormatters.formatEngineEndpoint(engine.endpoint, engineID: engine.engineID) {
+                        Text(endpointLabel)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }
@@ -316,7 +316,15 @@ public struct DashboardView: View {
 
     @ViewBuilder
     private func engineControlButtons(_ engine: EngineStatus) -> some View {
-        if engine.managementMode == .managed && engine.installed {
+        if !engine.installed || engine.state == .notInstalled {
+            Button {
+                store.openInstaller(for: engine.engineID)
+            } label: {
+                Label("Install…", systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        } else if engine.managementMode == .managed && engine.installed {
             HStack(spacing: 6) {
                 if engine.apiServing {
                     Button("Stop") {

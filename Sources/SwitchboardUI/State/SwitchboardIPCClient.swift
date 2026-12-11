@@ -120,6 +120,18 @@ public actor SwitchboardIPCClient: SwitchboardIPCTransport {
     public func assessFit(_ query: FitQuery) async throws -> FitAssessment {
         try await execute { try await $0.assessFit(query) }
     }
+
+    public func fetchEngineInstallCatalog() async throws -> [EngineInstallSpec] {
+        try await execute { try await $0.fetchEngineInstallCatalog() }
+    }
+
+    public func fetchInstallJobs() async throws -> [EngineInstallJob] {
+        try await execute { try await $0.fetchInstallJobs() }
+    }
+
+    public func installEngine(engineID: EngineID) async throws -> EngineInstallJob {
+        try await execute { try await $0.installEngine(engineID: engineID) }
+    }
 }
 
 /// Lightweight in-process fallback `SwitchboardServiceHandler` used when launching `Switchboard.app`
@@ -136,6 +148,7 @@ public actor StandaloneFallbackServiceHandler: SwitchboardServiceHandler {
     private var assets: [VaultAssetDetail]
     private var undoEntries: [UndoJournalEntry]
     private var logs: [RequestLogEntry]
+    private var installJobs: [EngineInstallJob] = []
 
     public init() {
         let totalRAM = ProcessInfo.processInfo.physicalMemory
@@ -757,6 +770,46 @@ public actor StandaloneFallbackServiceHandler: SwitchboardServiceHandler {
                 "Apple Silicon unified memory bandwidth favors 4-bit MLX / Q4_K_M quantization.",
             ]
         )
+    }
+
+    public func handleInstaller(_ request: InstallerIPCRequest) async throws -> InstallerIPCResponse {
+        switch request {
+        case .fetchCatalog:
+            return .catalog(EngineInstallCatalog.allSpecs)
+        case .fetchJobs:
+            return .jobs(installJobs)
+        case .install(let engineID):
+            guard let spec = EngineInstallCatalog.spec(for: engineID) else {
+                throw SwitchboardError.invalidConfiguration("Unknown engine '\(engineID.rawValue)'")
+            }
+            guard spec.supportsAutomatedInstall else {
+                throw SwitchboardError.unsupportedOperation(engineID: engineID, operation: "automated install")
+            }
+            let cmd = spec.commandPreview ?? "install \(engineID.rawValue)"
+            let now = Date()
+            let job = EngineInstallJob(
+                engineID: engineID,
+                status: .succeeded,
+                command: cmd,
+                outputLog: "$ \(cmd)\n[Fallback Mode] Simulated install completed for \(spec.displayName).\n",
+                startedAt: now,
+                finishedAt: now
+            )
+            installJobs.insert(job, at: 0)
+            if !engines.contains(where: { $0.engineID == engineID }) {
+                engines.append(
+                    EngineStatus(
+                        engineID: engineID,
+                        displayName: spec.displayName,
+                        tier: spec.tier,
+                        installed: true,
+                        version: "installed",
+                        state: .stopped
+                    )
+                )
+            }
+            return .job(job)
+        }
     }
 
     private func updateEngine(_ engineID: EngineID, transform: (EngineStatus) -> EngineStatus) {

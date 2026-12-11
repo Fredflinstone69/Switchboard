@@ -266,7 +266,7 @@ public struct SettingsView: View {
                 if let ping = store.helperPing {
                     HStack(spacing: 16) {
                         Text("Version: \(ping.helperVersion)")
-                        Text("PID: \(ping.pid)")
+                        Text("PID: \(String(ping.pid))")
                         Text("Uptime: \(SwitchboardFormatters.formatDuration(seconds: ping.uptimeSeconds))")
                     }
                     .font(.caption.monospacedDigit())

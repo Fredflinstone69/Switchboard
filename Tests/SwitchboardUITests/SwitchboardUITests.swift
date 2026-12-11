@@ -29,6 +29,8 @@ private actor MockSwitchboardServiceHandler: SwitchboardServiceHandler {
     var undoEntries: [UndoJournalEntry] = []
     var memoryPolicy = MemoryPolicy()
     var routerRunning = true
+    var installedEngineIDs: Set<EngineID> = [.ollama, .lmStudio, .llamaCppHermes]
+    var installJobs: [EngineInstallJob] = []
 
     func setEvaluateDecision(_ decision: TrafficCopDecision?) {
         self.evaluateDecisionOverride = decision
@@ -126,7 +128,14 @@ private actor MockSwitchboardServiceHandler: SwitchboardServiceHandler {
     func handleEngine(_ request: EngineIPCRequest) async throws -> EngineIPCResponse {
         switch request {
         case .detectAll:
-            return .detections([])
+            let detections = EngineInstallCatalog.allKnownEngineIDs.map { id in
+                EngineDetectionResult(
+                    engineID: id,
+                    installed: installedEngineIDs.contains(id),
+                    version: installedEngineIDs.contains(id) ? "1.0.0" : nil
+                )
+            }
+            return .detections(detections)
         case .statusAll:
             return .statuses([])
         case .listModels(let engineID):
@@ -361,6 +370,32 @@ private actor MockSwitchboardServiceHandler: SwitchboardServiceHandler {
             reasoning: ["Fits comfortably inside 24 GB working set."]
         )
     }
+
+    func handleInstaller(_ request: InstallerIPCRequest) async throws -> InstallerIPCResponse {
+        switch request {
+        case .fetchCatalog:
+            return .catalog(EngineInstallCatalog.allSpecs)
+        case .fetchJobs:
+            return .jobs(installJobs)
+        case .install(let engineID):
+            guard let spec = EngineInstallCatalog.spec(for: engineID) else {
+                throw SwitchboardError.invalidConfiguration("Unknown engine \(engineID.rawValue)")
+            }
+            guard spec.supportsAutomatedInstall else {
+                throw SwitchboardError.unsupportedOperation(engineID: engineID, operation: "automated install")
+            }
+            let job = EngineInstallJob(
+                engineID: engineID,
+                status: .succeeded,
+                command: spec.commandPreview ?? "install",
+                outputLog: "$ \(spec.commandPreview ?? "install")\nInstalled \(spec.displayName)\n",
+                finishedAt: Date()
+            )
+            installJobs.insert(job, at: 0)
+            installedEngineIDs.insert(engineID)
+            return .job(job)
+        }
+    }
 }
 
 private struct FailingXPCTransport: SwitchboardIPCTransport {
@@ -371,6 +406,9 @@ private struct FailingXPCTransport: SwitchboardIPCTransport {
     func sendRouter(_ request: RouterIPCRequest) async throws -> RouterIPCResponse { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
     func sendMemory(_ request: MemoryIPCRequest) async throws -> MemoryIPCResponse { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
     func assessFit(_ query: FitQuery) async throws -> FitAssessment { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
+    func fetchEngineInstallCatalog() async throws -> [EngineInstallSpec] { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
+    func fetchInstallJobs() async throws -> [EngineInstallJob] { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
+    func installEngine(engineID: EngineID) async throws -> EngineInstallJob { throw SwitchboardError.ipcConnectionFailed("No LaunchAgent") }
 }
 
 // MARK: - Store & IPC Client Tests
@@ -503,6 +541,37 @@ struct SwitchboardStoreTests {
         #expect(store.fitResult?.recommendedEngine == .mlxLM)
         #expect(store.fitResult?.estimatedTokensPerSecond == 38.4)
     }
+
+    @Test("SwitchboardStore engine installer navigation, installEngine transitions, and detection refresh")
+    @MainActor
+    func storeEngineInstallerLifecycle() async {
+        let handler = MockSwitchboardServiceHandler()
+        let store = SwitchboardStore(client: .inProcess(handler: handler))
+        await store.bootstrap()
+
+        #expect(store.installSpecs.count == 18)
+        #expect(store.isEngineInstalled(.ollama) == true)
+        #expect(store.isEngineInstalled(.llamaCpp) == false)
+        let initialUninstalled = store.uninstalledEngineCount
+        #expect(initialUninstalled == 15)
+
+        // Dashboard quick-install button navigates to Install Engines tab with target highlighted.
+        store.openInstaller(for: .llamaCpp)
+        #expect(store.selectedSection == .installEngines)
+        #expect(store.highlightedInstallEngineID == .llamaCpp)
+
+        // Installing an automated engine records a job and updates detection.
+        await store.installEngine(.llamaCpp)
+        #expect(store.installJobs.first?.engineID == .llamaCpp)
+        #expect(store.installJobs.first?.status == .succeeded)
+        #expect(store.isEngineInstalled(.llamaCpp) == true)
+        #expect(store.uninstalledEngineCount == initialUninstalled - 1)
+        #expect(store.lastErrorMessage == nil)
+
+        // Attempting automated install on a manual-only engine surfaces a clean error.
+        await store.installEngine(.drawThings)
+        #expect(store.lastErrorMessage != nil)
+    }
 }
 
 // MARK: - Formatting & Curl Snippet Tests
@@ -536,6 +605,25 @@ struct SwitchboardFormattersTests {
         #expect(SwitchboardFormatters.engineStateLabel(daemonOnly) == "Daemon Only (API Off)")
         let serving = EngineStatus(engineID: .ollama, displayName: "Ollama", installed: true, daemonRunning: true, apiServing: true, state: .running)
         #expect(SwitchboardFormatters.engineStateLabel(serving) == "Running + Serving")
+    }
+
+    @Test("Endpoint port formatting never inserts thousands commas and labels Apple Foundation Models In-Process")
+    func endpointPortFormatting() {
+        let hermes = EngineEndpoint(host: "127.0.0.1", port: 18434, apiProtocol: .openAI)
+        #expect(SwitchboardFormatters.formatEngineEndpoint(hermes, engineID: .llamaCppHermes) == "127.0.0.1:18434")
+        #expect(SwitchboardFormatters.formatEndpointPortBadge(hermes, engineID: .llamaCppHermes) == ":18434")
+
+        let jan = EngineEndpoint(host: "127.0.0.1", port: 1337, apiProtocol: .openAI)
+        #expect(SwitchboardFormatters.formatEngineEndpoint(jan, engineID: .jan) == "127.0.0.1:1337")
+        #expect(SwitchboardFormatters.formatEngineEndpoint(jan, engineID: .jan)?.contains(",") == false)
+
+        let afm = EngineEndpoint(scheme: "apple-native", host: "localhost", port: 0, apiProtocol: .appleNative)
+        #expect(SwitchboardFormatters.formatEngineEndpoint(afm, engineID: .appleFoundationModels) == "In-Process (macOS)")
+        #expect(SwitchboardFormatters.formatEndpointPortBadge(afm, engineID: .appleFoundationModels) == "In-Process (macOS)")
+
+        let zeroPort = EngineEndpoint(host: "localhost", port: 0, apiProtocol: .none)
+        #expect(SwitchboardFormatters.formatEngineEndpoint(zeroPort, engineID: .strata) == "In-Process (macOS)")
+        #expect(SwitchboardFormatters.formatEngineEndpoint(nil, engineID: .ollama) == nil)
     }
 
     @Test("OpenAI and Anthropic curl snippets include auth headers only when required")

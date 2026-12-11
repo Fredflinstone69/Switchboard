@@ -126,6 +126,18 @@ public enum MemoryIPCResponse: Codable, Sendable {
     case ok
 }
 
+public enum InstallerIPCRequest: Codable, Sendable {
+    case fetchCatalog
+    case fetchJobs
+    case install(engineID: EngineID)
+}
+
+public enum InstallerIPCResponse: Codable, Sendable {
+    case catalog([EngineInstallSpec])
+    case jobs([EngineInstallJob])
+    case job(EngineInstallJob)
+}
+
 // MARK: - Wire Codec
 
 public enum SwitchboardIPCCodec: Sendable {
@@ -189,6 +201,7 @@ public enum SwitchboardIPCCodec: Sendable {
     func performRouterAction(_ requestData: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
     func performMemoryAction(_ requestData: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
     func performFitQuery(_ requestData: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
+    func performInstallerAction(_ requestData: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void)
 }
 
 // MARK: - High-Level Async IPC Transport Protocol
@@ -202,6 +215,9 @@ public protocol SwitchboardIPCTransport: Sendable {
     func sendRouter(_ request: RouterIPCRequest) async throws -> RouterIPCResponse
     func sendMemory(_ request: MemoryIPCRequest) async throws -> MemoryIPCResponse
     func assessFit(_ query: FitQuery) async throws -> FitAssessment
+    func fetchEngineInstallCatalog() async throws -> [EngineInstallSpec]
+    func fetchInstallJobs() async throws -> [EngineInstallJob]
+    func installEngine(engineID: EngineID) async throws -> EngineInstallJob
 }
 
 /// Server-side handler implemented inside `SwitchboardHelper` (and usable directly via `InProcessIPCTransport`).
@@ -213,6 +229,7 @@ public protocol SwitchboardServiceHandler: Sendable {
     func handleRouter(_ request: RouterIPCRequest) async throws -> RouterIPCResponse
     func handleMemory(_ request: MemoryIPCRequest) async throws -> MemoryIPCResponse
     func handleFitQuery(_ query: FitQuery) async throws -> FitAssessment
+    func handleInstaller(_ request: InstallerIPCRequest) async throws -> InstallerIPCResponse
 }
 
 /// Direct in-process IPC transport for `swift test` and fallback when LaunchAgent XPC is not registered.
@@ -249,6 +266,27 @@ public struct InProcessIPCTransport: SwitchboardIPCTransport, Sendable {
 
     public func assessFit(_ query: FitQuery) async throws -> FitAssessment {
         try await handler.handleFitQuery(query)
+    }
+
+    public func fetchEngineInstallCatalog() async throws -> [EngineInstallSpec] {
+        if case .catalog(let specs) = try await handler.handleInstaller(.fetchCatalog) {
+            return specs
+        }
+        return EngineInstallCatalog.allSpecs
+    }
+
+    public func fetchInstallJobs() async throws -> [EngineInstallJob] {
+        if case .jobs(let jobs) = try await handler.handleInstaller(.fetchJobs) {
+            return jobs
+        }
+        return []
+    }
+
+    public func installEngine(engineID: EngineID) async throws -> EngineInstallJob {
+        if case .job(let job) = try await handler.handleInstaller(.install(engineID: engineID)) {
+            return job
+        }
+        throw SwitchboardError.internalError("Unexpected response for installEngine(\(engineID.rawValue))")
     }
 }
 
@@ -380,6 +418,34 @@ public final class XPCIPCTransport: SwitchboardIPCTransport, @unchecked Sendable
             proxy.performFitQuery(payload, reply: reply)
         }
     }
+
+    private func sendInstaller(_ request: InstallerIPCRequest) async throws -> InstallerIPCResponse {
+        let payload = try SwitchboardIPCCodec.encode(request)
+        return try await invoke(InstallerIPCResponse.self) { proxy, reply in
+            proxy.performInstallerAction(payload, reply: reply)
+        }
+    }
+
+    public func fetchEngineInstallCatalog() async throws -> [EngineInstallSpec] {
+        if case .catalog(let specs) = try await sendInstaller(.fetchCatalog) {
+            return specs
+        }
+        return EngineInstallCatalog.allSpecs
+    }
+
+    public func fetchInstallJobs() async throws -> [EngineInstallJob] {
+        if case .jobs(let jobs) = try await sendInstaller(.fetchJobs) {
+            return jobs
+        }
+        return []
+    }
+
+    public func installEngine(engineID: EngineID) async throws -> EngineInstallJob {
+        if case .job(let job) = try await sendInstaller(.install(engineID: engineID)) {
+            return job
+        }
+        throw SwitchboardError.internalError("Unexpected response for installEngine(\(engineID.rawValue))")
+    }
 }
 
 /// Bridges an `NSXPCListener` exported object inside `SwitchboardHelper` to `SwitchboardServiceHandler`.
@@ -472,6 +538,19 @@ public final class XPCServiceBridge: NSObject, SwitchboardXPCProtocol, @unchecke
             do {
                 let query = try SwitchboardIPCCodec.decode(FitQuery.self, from: requestData)
                 let res = try await handler.handleFitQuery(query)
+                reply(try SwitchboardIPCCodec.encode(res), nil)
+            } catch {
+                reply(nil, SwitchboardIPCCodec.toNSError(error))
+            }
+        }
+    }
+
+    public func performInstallerAction(_ requestData: Data, reply: @escaping @Sendable (Data?, NSError?) -> Void) {
+        let handler = self.handler
+        Task {
+            do {
+                let req = try SwitchboardIPCCodec.decode(InstallerIPCRequest.self, from: requestData)
+                let res = try await handler.handleInstaller(req)
                 reply(try SwitchboardIPCCodec.encode(res), nil)
             } catch {
                 reply(nil, SwitchboardIPCCodec.toNSError(error))

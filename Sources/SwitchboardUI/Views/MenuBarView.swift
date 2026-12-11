@@ -168,8 +168,8 @@ public struct MenuBarView: View {
                         Text(SwitchboardFormatters.engineStateLabel(engine))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        if let port = engine.endpoint?.port {
-                            Text(":\(port)")
+                        if let portBadge = SwitchboardFormatters.formatEndpointPortBadge(engine.endpoint, engineID: engine.engineID) {
+                            Text(portBadge)
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }

@@ -57,6 +57,12 @@ public struct MainWindowView: View {
             if active > 0 {
                 PillBadge("\(active)", color: .green)
             }
+        case .installEngines:
+            if store.hasActiveInstallJobs {
+                PillBadge("Installing", color: .blue)
+            } else if store.uninstalledEngineCount > 0 {
+                PillBadge("\(store.uninstalledEngineCount)", color: .secondary)
+            }
         case .vault:
             if store.totalReclaimableBytes > 0 {
                 PillBadge(SwitchboardFormatters.formatBytes(store.totalReclaimableBytes, decimals: 0), color: .orange)
@@ -141,6 +147,8 @@ public struct MainWindowView: View {
         switch store.selectedSection {
         case .dashboard:
             DashboardView(store: store)
+        case .installEngines:
+            EngineInstallerView(store: store)
         case .vault:
             VaultView(store: store)
         case .router:

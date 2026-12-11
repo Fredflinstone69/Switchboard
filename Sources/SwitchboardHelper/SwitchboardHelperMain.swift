@@ -14,6 +14,7 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
     private let router: SmartRouterServer
     private let memoryGovernor: MemoryGovernorService
     private let fitAdvisor: FitAdvisorService
+    private let installer: EngineInstallerService
     private let startedAt = Date()
 
     public init(
@@ -23,7 +24,8 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
         vault: ModelVaultService,
         router: SmartRouterServer,
         memoryGovernor: MemoryGovernorService,
-        fitAdvisor: FitAdvisorService
+        fitAdvisor: FitAdvisorService,
+        installer: EngineInstallerService? = nil
     ) {
         self.database = database
         self.registry = registry
@@ -32,6 +34,7 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
         self.router = router
         self.memoryGovernor = memoryGovernor
         self.fitAdvisor = fitAdvisor
+        self.installer = installer ?? EngineInstallerService(registry: registry)
     }
 
     public func bootstrap(portOverride: UInt16? = nil, startRouter: Bool = true) async throws {
@@ -214,6 +217,17 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
 
     public func handleFitQuery(_ query: FitQuery) async throws -> FitAssessment {
         try await fitAdvisor.assess(query)
+    }
+
+    public func handleInstaller(_ request: InstallerIPCRequest) async throws -> InstallerIPCResponse {
+        switch request {
+        case .fetchCatalog:
+            return .catalog(await installer.catalog())
+        case .fetchJobs:
+            return .jobs(await installer.listJobs())
+        case .install(let engineID):
+            return .job(try await installer.startInstall(engineID: engineID))
+        }
     }
 }
 

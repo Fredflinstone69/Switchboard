@@ -6,6 +6,7 @@ import SwitchboardCore
 /// Sidebar navigation destinations in `MainWindowView`.
 public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
     case dashboard = "Dashboard"
+    case installEngines = "Install Engines"
     case vault = "Model Vault"
     case router = "Smart Router"
     case trafficCop = "Traffic Cop"
@@ -17,6 +18,7 @@ public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .dashboard: return "gauge.with.dots.needle.67percent"
+        case .installEngines: return "arrow.down.circle"
         case .vault: return "internaldrive"
         case .router: return "point.3.connected.trianglepath.dotted"
         case .trafficCop: return "memorychip"
@@ -116,6 +118,7 @@ public final class SwitchboardStore {
     // MARK: - Navigation & Global UI State
     public var selectedSection: SidebarSection = .dashboard
     public var isRefreshing: Bool = false
+    public var isRefreshingDetection: Bool = false
     public var isScanningVault: Bool = false
     public var isReclaimingDisk: Bool = false
     public var isEvaluatingFit: Bool = false
@@ -130,6 +133,12 @@ public final class SwitchboardStore {
     // MARK: - Live Snapshot & System Metrics
     public var snapshot: DashboardSnapshot?
     public var engineModels: [EngineID: [ModelRef]] = [:]
+
+    // MARK: - Engine Installer State
+    public var installSpecs: [EngineInstallSpec] = EngineInstallCatalog.allSpecs
+    public var installJobs: [EngineInstallJob] = []
+    public var allEngineDetections: [EngineID: EngineDetectionResult] = [:]
+    public var highlightedInstallEngineID: EngineID?
 
     // MARK: - Model Vault State
     public let vaultFilter = VaultFilterState()
@@ -267,6 +276,35 @@ public final class SwitchboardStore {
         )
     }
 
+    public var hasActiveInstallJobs: Bool {
+        installJobs.contains { $0.status.isActive }
+    }
+
+    public var uninstalledEngineCount: Int {
+        installSpecs.filter { !isEngineInstalled($0.engineID) }.count
+    }
+
+    public func isEngineInstalled(_ engineID: EngineID) -> Bool {
+        if let detection = allEngineDetections[engineID] {
+            return detection.installed
+        }
+        if let status = snapshot?.engines.first(where: { $0.engineID == engineID }) {
+            return status.installed
+        }
+        return false
+    }
+
+    public func detectedVersion(for engineID: EngineID) -> String? {
+        if let detection = allEngineDetections[engineID], let version = detection.version {
+            return version
+        }
+        return snapshot?.engines.first(where: { $0.engineID == engineID })?.version
+    }
+
+    public func latestInstallJob(for engineID: EngineID) -> EngineInstallJob? {
+        installJobs.first { $0.engineID == engineID }
+    }
+
     // MARK: - Polling Lifecycle
 
     public func startPolling() {
@@ -288,16 +326,18 @@ public final class SwitchboardStore {
         pollingTask = nil
     }
 
-    /// Initial load fetching snapshot, helper ping, vault, router, and memory state.
+    /// Initial load fetching snapshot, helper ping, installer catalog/detections, vault, router, and memory state.
     public func bootstrap() async {
         await pingHelper()
         await refresh()
+        await refreshInstallCatalogAndJobs()
         await refreshVault()
         await refreshRouter()
         await refreshUndoJournal()
     }
 
-    /// Fast 2-second poll refreshing `DashboardSnapshot` (SystemMetrics, engines, router status, policy).
+    /// Fast 2-second poll refreshing `DashboardSnapshot` (SystemMetrics, engines, router status, policy)
+    /// and live engine install job progress while installs are active or viewing the installer tab.
     public func refreshLiveMetrics() async {
         do {
             let latest = try await transport.fetchSnapshot()
@@ -305,6 +345,9 @@ public final class SwitchboardStore {
             memoryPolicy = latest.memoryPolicy
             lastErrorMessage = nil
             await syncConnectionMode()
+            if hasActiveInstallJobs || selectedSection == .installEngines {
+                await refreshInstallJobs()
+            }
         } catch {
             lastErrorMessage = error.localizedDescription
             await syncConnectionMode()
@@ -390,6 +433,100 @@ public final class SwitchboardStore {
             statusBannerMessage = "Stopped \(SwitchboardFormatters.engineDisplayName(engineID))"
             lastErrorMessage = nil
             await refresh()
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Engine Installer Actions
+
+    public func openInstaller(for engineID: EngineID) {
+        highlightedInstallEngineID = engineID
+        selectedSection = .installEngines
+    }
+
+    public func refreshInstallCatalogAndJobs() async {
+        do {
+            let specs = try await transport.fetchEngineInstallCatalog()
+            if !specs.isEmpty {
+                installSpecs = specs
+            }
+            installJobs = try await transport.fetchInstallJobs()
+            if case .detections(let detections) = try await transport.sendEngine(.detectAll(includeTier3: true)) {
+                var map: [EngineID: EngineDetectionResult] = [:]
+                for item in detections {
+                    map[item.engineID] = item
+                }
+                allEngineDetections = map
+            }
+        } catch {
+            // Keep static catalog fallback if helper is unavailable
+            if installSpecs.isEmpty {
+                installSpecs = EngineInstallCatalog.allSpecs
+            }
+        }
+    }
+
+    public func refreshInstallJobs() async {
+        let previouslyActiveIDs = Set(installJobs.filter { $0.status.isActive }.map(\.id))
+        do {
+            let updatedJobs = try await transport.fetchInstallJobs()
+            installJobs = updatedJobs
+
+            let completedJob = updatedJobs.first { job in
+                previouslyActiveIDs.contains(job.id) && !job.status.isActive
+            }
+            if let completedJob {
+                let name = SwitchboardFormatters.engineDisplayName(completedJob.engineID)
+                if completedJob.status == .succeeded {
+                    statusBannerMessage = "Installed \(name) successfully"
+                    lastErrorMessage = nil
+                } else if completedJob.status == .failed {
+                    lastErrorMessage = "Failed to install \(name): \(completedJob.errorMessage ?? "See install log for details")"
+                }
+                await refreshEngineDetection()
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func refreshEngineDetection() async {
+        isRefreshingDetection = true
+        defer { isRefreshingDetection = false }
+        do {
+            if case .detections(let detections) = try await transport.sendEngine(.detectAll(includeTier3: true)) {
+                var map: [EngineID: EngineDetectionResult] = [:]
+                for item in detections {
+                    map[item.engineID] = item
+                }
+                allEngineDetections = map
+            }
+            await refresh()
+            lastErrorMessage = nil
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func installEngine(_ engineID: EngineID) async {
+        do {
+            let job = try await transport.installEngine(engineID: engineID)
+            if let idx = installJobs.firstIndex(where: { $0.id == job.id }) {
+                installJobs[idx] = job
+            } else {
+                installJobs.insert(job, at: 0)
+            }
+            let name = SwitchboardFormatters.engineDisplayName(engineID)
+            if job.status == .succeeded {
+                statusBannerMessage = "Installed \(name) successfully"
+                await refreshEngineDetection()
+            } else if job.status == .failed {
+                lastErrorMessage = "Failed to install \(name): \(job.errorMessage ?? "See install log")"
+            } else {
+                statusBannerMessage = "Installing \(name)…"
+            }
+            lastErrorMessage = job.status == .failed ? lastErrorMessage : nil
         } catch {
             lastErrorMessage = error.localizedDescription
         }
