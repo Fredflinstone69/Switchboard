@@ -185,13 +185,14 @@ public enum EngineInstallCatalog: Sendable {
             engineID: .strata,
             displayName: "Strata",
             tier: .tier1,
-            summary: "Native macOS AI studio optimized for Apple Silicon MLX, Core ML, and local model packs.",
+            summary: "Native macOS AI studio & Metal inference engine optimized for Apple Silicon MoE model packs.",
             supportedFormats: [.mlx, .strataPack, .coreML],
             installMethod: .manualDownload(
-                url: "https://strata.ai",
-                instructions: "Download Strata for macOS Apple Silicon from strata.ai and drag it into /Applications."
+                url: "https://github.com/Niko1221/Strata/releases/latest",
+                instructions: "Download the latest macOS Apple Silicon DMG from GitHub Releases and drag Strata.app into /Applications, or run the terminal installer."
             ),
-            downloadURL: "https://strata.ai",
+            commandPreview: "curl -fsSL https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh",
+            downloadURL: "https://github.com/Niko1221/Strata/releases/latest",
             requiresManualStep: true
         ),
         EngineInstallSpec(
@@ -255,14 +256,11 @@ public enum EngineInstallCatalog: Sendable {
             engineID: .rapidMLX,
             displayName: "Rapid-MLX",
             tier: .tier1,
-            summary: "Lightweight Apple Silicon MLX inference runtime focused on minimal latency and fast cold starts.",
+            summary: "Fast Apple Silicon MLX inference server with OpenAI & Anthropic APIs, built for local coding agents.",
             supportedFormats: [.mlx],
-            installMethod: .manualDownload(
-                url: "https://github.com/Rapid-MLX",
-                instructions: "Download the latest macOS release or build instructions from the Rapid-MLX GitHub organization."
-            ),
-            downloadURL: "https://github.com/Rapid-MLX",
-            requiresManualStep: true
+            installMethod: .homebrewFormula("rapid-mlx"),
+            downloadURL: "https://github.com/raullenchai/Rapid-MLX",
+            requiresManualStep: false
         ),
         EngineInstallSpec(
             engineID: .swama,
