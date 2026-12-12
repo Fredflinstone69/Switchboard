@@ -586,7 +586,7 @@ public struct EngineInstallerView: View {
 
     private func methodBadgeColor(_ method: EngineInstallMethod) -> Color {
         switch method {
-        case .homebrewFormula, .homebrewCask: return .orange
+        case .homebrewFormula, .homebrewTapFormula, .homebrewCask: return .orange
         case .uvTool: return .indigo
         case .shellSetup: return .mint
         case .manualDownload: return .secondary

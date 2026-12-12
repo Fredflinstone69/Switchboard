@@ -10,6 +10,7 @@ public actor EngineInstallerService {
     private let registry: EngineRegistry
     private let commandRunner: any CommandRunnerProtocol
     private let homeDirectory: String
+    private let onInstallSucceeded: (@Sendable (EngineID) async -> Void)?
 
     private var jobs: [EngineInstallJob] = []
     private var activeEngineIDs: Set<EngineID> = []
@@ -19,11 +20,13 @@ public actor EngineInstallerService {
     public init(
         registry: EngineRegistry,
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
-        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        onInstallSucceeded: (@Sendable (EngineID) async -> Void)? = nil
     ) {
         self.registry = registry
         self.commandRunner = commandRunner
         self.homeDirectory = homeDirectory
+        self.onInstallSucceeded = onInstallSucceeded
     }
 
     public func catalog() -> [EngineInstallSpec] {
@@ -69,8 +72,7 @@ public actor EngineInstallerService {
             await self.executeJob(
                 jobID: jobID,
                 engineID: engineID,
-                executable: invocation.executable,
-                arguments: invocation.arguments,
+                steps: invocation.steps,
                 environment: env
             )
         }
@@ -80,36 +82,98 @@ public actor EngineInstallerService {
 
     // MARK: - Private Execution Helpers
 
-    private struct ResolvedInvocation: Sendable {
+    private struct InvocationStep: Sendable {
         let executable: String
         let arguments: [String]
+        let displayCommand: String
+        let timeoutSeconds: Double
+        /// Allows `brew trust --formula` to be skipped cleanly on older Homebrew (< 7.x) that lack `brew trust`,
+        /// while still failing loudly on any real trust error in Homebrew 7+.
+        let allowUnknownSubcommand: Bool
+    }
+
+    private struct ResolvedInvocation: Sendable {
+        let steps: [InvocationStep]
         let displayCommand: String
     }
 
     private func resolveInvocation(for spec: EngineInstallSpec) throws -> ResolvedInvocation {
         switch spec.installMethod {
         case .homebrewFormula(let formula):
-            guard let brew = findExecutable(named: "brew", candidates: ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) else {
-                throw SwitchboardError.invalidConfiguration(
-                    "Homebrew (`brew`) was not found at /opt/homebrew/bin/brew or /usr/local/bin/brew. Install Homebrew from https://brew.sh first."
-                )
-            }
+            let brew = try requireBrewExecutable()
+            let cmd = "brew install \(formula)"
             return ResolvedInvocation(
-                executable: brew,
-                arguments: ["install", formula],
-                displayCommand: "brew install \(formula)"
+                steps: [
+                    InvocationStep(
+                        executable: brew,
+                        arguments: ["install", formula],
+                        displayCommand: cmd,
+                        timeoutSeconds: 900,
+                        allowUnknownSubcommand: false
+                    ),
+                ],
+                displayCommand: cmd
+            )
+
+        case .homebrewTapFormula(let tap, let tapURL, let formula):
+            let brew = try requireBrewExecutable()
+            let qualified = formula.contains("/") ? formula : "\(tap)/\(formula)"
+            let tapArgs: [String]
+            let tapDisplay: String
+            if let tapURL, !tapURL.isEmpty {
+                tapArgs = ["tap", tap, tapURL]
+                tapDisplay = "brew tap \(tap) \(tapURL)"
+            } else {
+                tapArgs = ["tap", tap]
+                tapDisplay = "brew tap \(tap)"
+            }
+            // Formula-scoped trust ONLY (never whole-tap trust).
+            let trustArgs = ["trust", "--formula", qualified]
+            let trustDisplay = "brew trust --formula \(qualified)"
+            let installArgs = ["install", qualified]
+            let installDisplay = "brew install \(qualified)"
+
+            return ResolvedInvocation(
+                steps: [
+                    InvocationStep(
+                        executable: brew,
+                        arguments: tapArgs,
+                        displayCommand: tapDisplay,
+                        timeoutSeconds: 180,
+                        allowUnknownSubcommand: false
+                    ),
+                    InvocationStep(
+                        executable: brew,
+                        arguments: trustArgs,
+                        displayCommand: trustDisplay,
+                        timeoutSeconds: 60,
+                        allowUnknownSubcommand: true
+                    ),
+                    InvocationStep(
+                        executable: brew,
+                        arguments: installArgs,
+                        displayCommand: installDisplay,
+                        timeoutSeconds: 900,
+                        allowUnknownSubcommand: false
+                    ),
+                ],
+                displayCommand: "\(tapDisplay) && \(trustDisplay) && \(installDisplay)"
             )
 
         case .homebrewCask(let cask):
-            guard let brew = findExecutable(named: "brew", candidates: ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) else {
-                throw SwitchboardError.invalidConfiguration(
-                    "Homebrew (`brew`) was not found at /opt/homebrew/bin/brew or /usr/local/bin/brew. Install Homebrew from https://brew.sh first."
-                )
-            }
+            let brew = try requireBrewExecutable()
+            let cmd = "brew install --cask \(cask)"
             return ResolvedInvocation(
-                executable: brew,
-                arguments: ["install", "--cask", cask],
-                displayCommand: "brew install --cask \(cask)"
+                steps: [
+                    InvocationStep(
+                        executable: brew,
+                        arguments: ["install", "--cask", cask],
+                        displayCommand: cmd,
+                        timeoutSeconds: 900,
+                        allowUnknownSubcommand: false
+                    ),
+                ],
+                displayCommand: cmd
             )
 
         case .uvTool(let package):
@@ -125,16 +189,31 @@ public actor EngineInstallerService {
                     "`uv` was not found in /opt/homebrew/bin or ~/.local/bin. Install it with `brew install uv` first."
                 )
             }
+            let cmd = "uv tool install \(package)"
             return ResolvedInvocation(
-                executable: uv,
-                arguments: ["tool", "install", package],
-                displayCommand: "uv tool install \(package)"
+                steps: [
+                    InvocationStep(
+                        executable: uv,
+                        arguments: ["tool", "install", package],
+                        displayCommand: cmd,
+                        timeoutSeconds: 600,
+                        allowUnknownSubcommand: false
+                    ),
+                ],
+                displayCommand: cmd
             )
 
         case .shellSetup(let command, _):
             return ResolvedInvocation(
-                executable: "/bin/zsh",
-                arguments: ["-c", command],
+                steps: [
+                    InvocationStep(
+                        executable: "/bin/zsh",
+                        arguments: ["-c", command],
+                        displayCommand: command,
+                        timeoutSeconds: 600,
+                        allowUnknownSubcommand: false
+                    ),
+                ],
                 displayCommand: command
             )
 
@@ -150,6 +229,15 @@ public actor EngineInstallerService {
                 operation: "automated install (built into macOS)"
             )
         }
+    }
+
+    private func requireBrewExecutable() throws -> String {
+        guard let brew = findExecutable(named: "brew", candidates: ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) else {
+            throw SwitchboardError.invalidConfiguration(
+                "Homebrew (`brew`) was not found at /opt/homebrew/bin/brew or /usr/local/bin/brew. Install Homebrew from https://brew.sh first."
+            )
+        }
+        return brew
     }
 
     private func findExecutable(named name: String, candidates: [String]) -> String? {
@@ -178,6 +266,7 @@ public actor EngineInstallerService {
         }
         env["HOME"] = homeDirectory
         env["NONINTERACTIVE"] = "1"
+        env["HOMEBREW_NO_ASK"] = "1"
         env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
         env["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
         env["CLICOLOR"] = "0"
@@ -188,47 +277,65 @@ public actor EngineInstallerService {
     private func executeJob(
         jobID: String,
         engineID: EngineID,
-        executable: String,
-        arguments: [String],
+        steps: [InvocationStep],
         environment: [String: String]
     ) async {
         do {
-            let result: CommandOutput
-            if commandRunner is SystemCommandRunner {
-                result = try await runStreamingProcess(
-                    jobID: jobID,
-                    executable: executable,
-                    arguments: arguments,
-                    environment: environment,
-                    timeoutSeconds: 600
-                )
-            } else {
-                result = try await commandRunner.run(
-                    executable: executable,
-                    arguments: arguments,
-                    environment: environment,
-                    currentDirectory: homeDirectory,
-                    timeoutSeconds: 600
-                )
-                let combined = [result.stdout, result.stderr]
-                    .filter { !$0.isEmpty }
-                    .joined(separator: "\n")
-                if !combined.isEmpty {
-                    appendLog(jobID: jobID, chunk: combined + "\n")
+            for (index, step) in steps.enumerated() {
+                if steps.count > 1 {
+                    appendLog(jobID: jobID, chunk: "\n[Switchboard] Step \(index + 1)/\(steps.count): \(step.displayCommand)\n")
+                }
+
+                let result: CommandOutput
+                if commandRunner is SystemCommandRunner {
+                    result = try await runStreamingProcess(
+                        jobID: jobID,
+                        executable: step.executable,
+                        arguments: step.arguments,
+                        environment: environment,
+                        timeoutSeconds: step.timeoutSeconds
+                    )
+                } else {
+                    result = try await commandRunner.run(
+                        executable: step.executable,
+                        arguments: step.arguments,
+                        environment: environment,
+                        currentDirectory: homeDirectory,
+                        timeoutSeconds: step.timeoutSeconds
+                    )
+                    let combined = [result.stdout, result.stderr]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "\n")
+                    if !combined.isEmpty {
+                        appendLog(jobID: jobID, chunk: combined + "\n")
+                    }
+                }
+
+                if !result.succeeded {
+                    let combinedLower = (result.stderr + "\n" + result.stdout).lowercased()
+                    if step.allowUnknownSubcommand && combinedLower.contains("unknown command") {
+                        appendLog(jobID: jobID, chunk: "[Switchboard] Homebrew version does not require `brew trust`; continuing…\n")
+                        continue
+                    }
+
+                    let detail = Self.extractFailureSummary(
+                        stdout: result.stdout,
+                        stderr: result.stderr,
+                        exitCode: result.exitCode
+                    )
+                    appendLog(jobID: jobID, chunk: "\n[Switchboard] Install failed (exit \(result.exitCode)): \(detail)\n")
+                    _ = await registry.detectAll(includeTier3: true)
+                    finishJob(jobID: jobID, engineID: engineID, status: .failed, errorMessage: detail)
+                    return
                 }
             }
 
-            if result.succeeded {
-                appendLog(jobID: jobID, chunk: "\n[Switchboard] Install finished cleanly (exit 0). Refreshing engine detection…\n")
-                _ = await registry.detectAll(includeTier3: true)
-                finishJob(jobID: jobID, engineID: engineID, status: .succeeded, errorMessage: nil)
-            } else {
-                let detail = lastMeaningfulErrorLine(from: result.stderr.isEmpty ? result.stdout : result.stderr)
-                    ?? "Installer exited with status \(result.exitCode)"
-                appendLog(jobID: jobID, chunk: "\n[Switchboard] Install failed (exit \(result.exitCode)): \(detail)\n")
-                _ = await registry.detectAll(includeTier3: true)
-                finishJob(jobID: jobID, engineID: engineID, status: .failed, errorMessage: detail)
+            appendLog(jobID: jobID, chunk: "\n[Switchboard] Install finished cleanly (exit 0). Refreshing engine detection…\n")
+            if let onInstallSucceeded {
+                await onInstallSucceeded(engineID)
             }
+            _ = await registry.detectAll(includeTier3: true)
+            finishJob(jobID: jobID, engineID: engineID, status: .succeeded, errorMessage: nil)
         } catch {
             appendLog(jobID: jobID, chunk: "\n[Switchboard] Error: \(error.localizedDescription)\n")
             finishJob(jobID: jobID, engineID: engineID, status: .failed, errorMessage: error.localizedDescription)
@@ -260,12 +367,10 @@ public actor EngineInstallerService {
         jobs[idx].errorMessage = errorMessage
     }
 
-    private func lastMeaningfulErrorLine(from text: String) -> String? {
-        let lines = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return lines.last
+    /// Extracts a concise, actionable error summary from installer stdout/stderr,
+    /// explicitly surfacing Homebrew Tap Trust blocks instead of trailing help URLs.
+    public static func extractFailureSummary(stdout: String, stderr: String, exitCode: Int32) -> String {
+        EngineInstallErrorParser.extractFailureSummary(stdout: stdout, stderr: stderr, exitCode: exitCode)
     }
 
     /// Streams stdout and stderr chunks concurrently into `jobs[jobID].outputLog` while the process runs,
@@ -292,6 +397,7 @@ public actor EngineInstallerService {
 
             let stdoutPipe = Pipe()
             let stderrPipe = Pipe()
+            process.standardInput = FileHandle.nullDevice
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
 

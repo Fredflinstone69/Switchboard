@@ -42,29 +42,7 @@ private actor MockSwitchboardServiceHandler: SwitchboardServiceHandler {
 
     func handleGetSnapshot() async throws -> DashboardSnapshot {
         let gib: UInt64 = 1_073_741_824
-        return DashboardSnapshot(
-            hardware: HardwareProfile(
-                chipName: "Apple M1 Pro",
-                totalMemoryBytes: 32 * gib,
-                recommendedMaxWorkingSetBytes: 24 * gib,
-                cpuPerformanceCores: 8,
-                cpuEfficiencyCores: 2,
-                macOSVersion: "27.2.1",
-                supportsFoundationModels: true
-            ),
-            systemMetrics: SystemMetrics(
-                totalMemoryBytes: 32 * gib,
-                usedMemoryBytes: 14 * gib,
-                availableMemoryBytes: 18 * gib,
-                wiredMemoryBytes: 4 * gib,
-                compressedMemoryBytes: 1 * gib,
-                swapUsedBytes: 512 * 1_048_576,
-                swapTotalBytes: 2 * gib,
-                memoryPressure: .nominal,
-                gpuUtilizationPercent: 22.5,
-                thermalState: .nominal
-            ),
-            engines: [
+        var engines: [EngineStatus] = [
                 EngineStatus(
                     engineID: .ollama,
                     displayName: "Ollama",
@@ -110,7 +88,47 @@ private actor MockSwitchboardServiceHandler: SwitchboardServiceHandler {
                     endpoint: EngineEndpoint(host: "127.0.0.1", port: 18434, apiProtocol: .openAI),
                     managementMode: .observed
                 ),
-            ],
+            ]
+        if installedEngineIDs.contains(.comfyUI) {
+            engines.append(
+                EngineStatus(
+                    engineID: .comfyUI,
+                    displayName: "ComfyUI",
+                    tier: .tier3,
+                    kind: .image,
+                    installed: true,
+                    version: "1.2.5",
+                    daemonRunning: false,
+                    apiServing: false,
+                    state: .stopped,
+                    endpoint: EngineEndpoint(host: "127.0.0.1", port: 8188, apiProtocol: .customHTTP),
+                    managementMode: .statusOnly
+                )
+            )
+        }
+        return DashboardSnapshot(
+            hardware: HardwareProfile(
+                chipName: "Apple M1 Pro",
+                totalMemoryBytes: 32 * gib,
+                recommendedMaxWorkingSetBytes: 24 * gib,
+                cpuPerformanceCores: 8,
+                cpuEfficiencyCores: 2,
+                macOSVersion: "27.2.1",
+                supportsFoundationModels: true
+            ),
+            systemMetrics: SystemMetrics(
+                totalMemoryBytes: 32 * gib,
+                usedMemoryBytes: 14 * gib,
+                availableMemoryBytes: 18 * gib,
+                wiredMemoryBytes: 4 * gib,
+                compressedMemoryBytes: 1 * gib,
+                swapUsedBytes: 512 * 1_048_576,
+                swapTotalBytes: 2 * gib,
+                memoryPressure: .nominal,
+                gpuUtilizationPercent: 22.5,
+                thermalState: .nominal
+            ),
+            engines: engines,
             routerStatus: RouterStatus(
                 isRunning: routerRunning,
                 bindHost: routerConfig.effectiveBindHost,
@@ -571,6 +589,50 @@ struct SwitchboardStoreTests {
         // Attempting automated install on a manual-only engine surfaces a clean error.
         await store.installEngine(.drawThings)
         #expect(store.lastErrorMessage != nil)
+    }
+
+    @Test("Installing Tier 3 ComfyUI immediately reflects Installed status in Install Engines, auto-enables Tier 3 flag, and surfaces on Dashboard")
+    @MainActor
+    func tier3ComfyUIInstallReflectionInStore() async {
+        let handler = MockSwitchboardServiceHandler()
+        let store = SwitchboardStore(client: .inProcess(handler: handler))
+        await store.bootstrap()
+
+        #expect(store.isEngineInstalled(.comfyUI) == false)
+        #expect(store.appSettings.tier3Flags.enableComfyUI == false)
+        #expect(store.engines.contains(where: { $0.engineID == .comfyUI }) == false)
+
+        await store.installEngine(.comfyUI)
+        #expect(store.installJobs.first?.engineID == .comfyUI)
+        #expect(store.installJobs.first?.status == .succeeded)
+        #expect(store.isEngineInstalled(.comfyUI) == true)
+        #expect(store.appSettings.tier3Flags.enableComfyUI == true)
+        #expect(store.engines.contains(where: { $0.engineID == .comfyUI && $0.installed }) == true)
+        #expect(store.engines.first(where: { $0.engineID == .comfyUI })?.version == "1.2.5")
+
+        let comfyStopped = EngineStatus(
+            engineID: .comfyUI,
+            displayName: "ComfyUI",
+            tier: .tier3,
+            kind: .image,
+            installed: true,
+            version: "1.2.5",
+            daemonRunning: false,
+            apiServing: false,
+            state: .stopped,
+            managementMode: .statusOnly
+        )
+        let comfyMissing = EngineStatus(
+            engineID: .comfyUI,
+            displayName: "ComfyUI",
+            tier: .tier3,
+            kind: .image,
+            installed: false,
+            state: .notInstalled,
+            managementMode: .statusOnly
+        )
+        #expect(SwitchboardFormatters.engineStateLabel(comfyStopped) == "Installed (Stopped)")
+        #expect(SwitchboardFormatters.engineStateColor(comfyStopped) != SwitchboardFormatters.engineStateColor(comfyMissing))
     }
 }
 

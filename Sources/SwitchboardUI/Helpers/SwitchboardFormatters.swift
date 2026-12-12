@@ -166,7 +166,7 @@ public enum SwitchboardFormatters {
         case .starting:
             return "Starting…"
         case .stopped:
-            return "Stopped"
+            return status.installed ? "Installed (Stopped)" : "Stopped"
         case .notInstalled:
             return "Not Installed"
         case .degraded:
@@ -188,7 +188,9 @@ public enum SwitchboardFormatters {
             return .orange
         case .error:
             return .red
-        case .stopped, .notInstalled:
+        case .stopped:
+            return status.installed ? .yellow : .secondary
+        case .notInstalled:
             return .secondary
         }
     }

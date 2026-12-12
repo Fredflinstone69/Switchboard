@@ -22,6 +22,40 @@ public struct Tier3FeatureFlags: Codable, Sendable, Hashable {
     public var anyEnabled: Bool {
         enableDrawThings || enableComfyUI || enableWhisperCpp || enableLocalTTS
     }
+
+    public func isEnabled(for engineID: EngineID) -> Bool {
+        switch engineID {
+        case .drawThings: return enableDrawThings
+        case .comfyUI: return enableComfyUI
+        case .whisperCpp: return enableWhisperCpp
+        case .localTTS: return enableLocalTTS
+        default: return true
+        }
+    }
+
+    @discardableResult
+    public mutating func enable(for engineID: EngineID) -> Bool {
+        switch engineID {
+        case .drawThings:
+            guard !enableDrawThings else { return false }
+            enableDrawThings = true
+            return true
+        case .comfyUI:
+            guard !enableComfyUI else { return false }
+            enableComfyUI = true
+            return true
+        case .whisperCpp:
+            guard !enableWhisperCpp else { return false }
+            enableWhisperCpp = true
+            return true
+        case .localTTS:
+            guard !enableLocalTTS else { return false }
+            enableLocalTTS = true
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// Global persisted Switchboard application preferences.

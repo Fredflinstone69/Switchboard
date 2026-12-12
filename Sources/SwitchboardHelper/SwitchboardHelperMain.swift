@@ -34,7 +34,16 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
         self.router = router
         self.memoryGovernor = memoryGovernor
         self.fitAdvisor = fitAdvisor
-        self.installer = installer ?? EngineInstallerService(registry: registry)
+        self.installer = installer ?? EngineInstallerService(
+            registry: registry,
+            onInstallSucceeded: { engineID in
+                var settings = (try? await database.loadAppSettings()) ?? AppSettings()
+                if settings.tier3Flags.enable(for: engineID) {
+                    try? await database.saveAppSettings(settings)
+                    await registry.setTier3Flags(settings.tier3Flags)
+                }
+            }
+        )
     }
 
     public func bootstrap(portOverride: UInt16? = nil, startRouter: Bool = true) async throws {
@@ -80,11 +89,18 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
 
         async let hw = systemMonitor.hardwareProfile()
         async let metrics = systemMonitor.currentMetrics()
-        async let engines = registry.statusAll(flags: settings.tier3Flags)
+        async let allStatuses = registry.statusAll(includeTier3: true)
         async let routerStatus = router.status()
         async let policy = memoryGovernor.currentPolicy()
         async let assets = vault.listAssets()
         async let duplicates = vault.findDuplicates()
+
+        let resolvedStatuses = await allStatuses
+        let visibleEngines = resolvedStatuses.filter { status in
+            status.tier != .tier3
+                || settings.tier3Flags.isEnabled(for: status.engineID)
+                || status.installed
+        }
 
         let resolvedAssets = (try? await assets) ?? []
         let resolvedDuplicates = (try? await duplicates) ?? []
@@ -93,7 +109,7 @@ public actor SwitchboardBackendService: SwitchboardServiceHandler {
         return DashboardSnapshot(
             hardware: await hw,
             systemMetrics: await metrics,
-            engines: await engines,
+            engines: visibleEngines,
             routerStatus: await routerStatus,
             memoryPolicy: (try? await policy) ?? MemoryPolicy(),
             totalIndexedAssets: resolvedAssets.count,
@@ -380,7 +396,12 @@ enum SwitchboardHelperMain {
 
         fputs("[smoke] 4/5 handleGetSnapshot()...\n", stderr)
         let snapshot = try await backend.handleGetSnapshot()
-        let installedEngines = snapshot.engines.filter(\.installed).map { "\($0.engineID.rawValue)(\($0.state.rawValue))" }
+        let installedEngines = snapshot.engines.filter(\.installed).map { engine in
+            if let version = engine.version, !version.isEmpty {
+                return "\(engine.engineID.rawValue)(\(engine.state.rawValue), v\(version))"
+            }
+            return "\(engine.engineID.rawValue)(\(engine.state.rawValue))"
+        }
         let healthBody = String(data: healthData, encoding: .utf8) ?? ""
         let modelsBody = String(data: modelsData, encoding: .utf8) ?? ""
 

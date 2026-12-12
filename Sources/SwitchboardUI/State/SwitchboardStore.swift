@@ -213,10 +213,11 @@ public final class SwitchboardStore {
 
     public var engines: [EngineStatus] {
         let all = snapshot?.engines ?? []
-        if appSettings.tier3Flags.anyEnabled {
-            return all
+        return all.filter { status in
+            status.tier != .tier3
+                || status.installed
+                || appSettings.tier3Flags.isEnabled(for: status.engineID)
         }
-        return all.filter { $0.tier != .tier3 }
     }
 
     public var routerStatus: RouterStatus {
@@ -343,6 +344,7 @@ public final class SwitchboardStore {
             let latest = try await transport.fetchSnapshot()
             snapshot = latest
             memoryPolicy = latest.memoryPolicy
+            syncInstalledTier3Flags()
             lastErrorMessage = nil
             await syncConnectionMode()
             if hasActiveInstallJobs || selectedSection == .installEngines {
@@ -362,6 +364,7 @@ public final class SwitchboardStore {
             let latest = try await transport.fetchSnapshot()
             snapshot = latest
             memoryPolicy = latest.memoryPolicy
+            syncInstalledTier3Flags()
             lastErrorMessage = nil
             await syncConnectionMode()
             await refreshEngineModels(for: latest.engines)
@@ -458,6 +461,7 @@ public final class SwitchboardStore {
                     map[item.engineID] = item
                 }
                 allEngineDetections = map
+                syncInstalledTier3Flags()
             }
         } catch {
             // Keep static catalog fallback if helper is unavailable
@@ -501,6 +505,7 @@ public final class SwitchboardStore {
                     map[item.engineID] = item
                 }
                 allEngineDetections = map
+                syncInstalledTier3Flags()
             }
             await refresh()
             lastErrorMessage = nil
@@ -956,6 +961,24 @@ public final class SwitchboardStore {
 
     public func updateTier3Flags(_ flags: Tier3FeatureFlags) {
         appSettings.tier3Flags = flags
+    }
+
+    private func syncInstalledTier3Flags() {
+        var flags = appSettings.tier3Flags
+        var changed = false
+        for (engineID, detection) in allEngineDetections where detection.installed {
+            if flags.enable(for: engineID) {
+                changed = true
+            }
+        }
+        for status in snapshot?.engines ?? [] where status.tier == .tier3 && status.installed {
+            if flags.enable(for: status.engineID) {
+                changed = true
+            }
+        }
+        if changed {
+            appSettings.tier3Flags = flags
+        }
     }
 
     public func dismissMessages() {

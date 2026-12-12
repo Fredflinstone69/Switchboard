@@ -464,6 +464,46 @@ struct Tier1AdaptersTests {
         #expect(models.first?.namespacedID == "mlx/mlx-community/Qwen3-8B-4bit")
     }
 
+    @Test("MLXServerAdapter detects installed rapid-mlx binary and parses --version cleanly")
+    func rapidMLXBinaryDetectionAndVersion() async throws {
+        let tempHome = try AdapterTestFixtures.makeTempDirectory(prefix: "rapid-mlx-test")
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+
+        let binDir = tempHome.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let rapidBin = binDir.appendingPathComponent("rapid-mlx")
+        try Data("#!/bin/sh\n".utf8).write(to: rapidBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rapidBin.path)
+
+        let cmd = MockCommandRunner { exe, args in
+            if exe == rapidBin.path && args == ["--version"] {
+                return CommandOutput(exitCode: 0, stdout: "rapid-mlx 1.1.7\n", stderr: "")
+            }
+            if exe == "/bin/ps" {
+                return CommandOutput(exitCode: 0, stdout: "", stderr: "")
+            }
+            return CommandOutput(exitCode: 1, stdout: "", stderr: "")
+        }
+
+        let adapter = MLXServerAdapter(
+            variant: .rapidMLX,
+            commandRunner: cmd,
+            httpClient: MockHTTPClient(),
+            homeDirectory: tempHome.path,
+            environment: ["PATH": binDir.path]
+        )
+
+        let detection = await adapter.detect()
+        #expect(detection.installed == true)
+        #expect(detection.executablePath == rapidBin.path)
+        #expect(detection.version == "rapid-mlx 1.1.7")
+
+        let status = await adapter.status()
+        #expect(status.installed == true)
+        #expect(status.state == .stopped)
+        #expect(status.version == "rapid-mlx 1.1.7")
+    }
+
     @Test("Ollama parses non-empty /api/ps with VRAM, context_length, and fractional ISO-8601 expires_at")
     func ollamaPSLoadedParsing() throws {
         let psJSON = """

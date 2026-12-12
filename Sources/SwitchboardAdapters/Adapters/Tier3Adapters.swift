@@ -33,12 +33,14 @@ public struct DrawThingsAdapter: Tier3FlagGatedAdapter, Sendable {
     public init(
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        applicationsDirectories: [String]? = nil
     ) {
         self.inspector = ProcessInspector(
             commandRunner: commandRunner,
             homeDirectory: homeDirectory,
-            environment: environment
+            environment: environment,
+            applicationsDirectories: applicationsDirectories
         )
     }
 
@@ -142,12 +144,14 @@ public struct ComfyUIAdapter: Tier3FlagGatedAdapter, Sendable {
     public init(
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        applicationsDirectories: [String]? = nil
     ) {
         self.inspector = ProcessInspector(
             commandRunner: commandRunner,
             homeDirectory: homeDirectory,
-            environment: environment
+            environment: environment,
+            applicationsDirectories: applicationsDirectories
         )
     }
 
@@ -156,12 +160,25 @@ public struct ComfyUIAdapter: Tier3FlagGatedAdapter, Sendable {
     }
 
     public func detect() async -> EngineDetectionResult {
-        let appBundle = inspector.findAppBundle(named: "ComfyUI")
+        // Homebrew cask `comfyui` / `comfy` installs `/Applications/Comfy Desktop.app`,
+        // while older or manual macOS bundles use `/Applications/ComfyUI.app`.
+        let appBundle = ["Comfy Desktop", "ComfyUI"]
+            .compactMap { inspector.findAppBundle(named: $0) }
+            .first
         let binary = await inspector.findExecutable(named: ["comfy"])
         let dir = inspector.expandPath("~/ComfyUI")
         let fm = FileManager.default
         let installed = appBundle != nil || binary != nil || fm.fileExists(atPath: dir)
-        let version = appBundle.flatMap { inspector.appBundleVersion(at: $0) }
+        var version = appBundle.flatMap { inspector.appBundleVersion(at: $0) }
+        if version == nil, let binary,
+           let out = try? await inspector.commandRunner.run(executable: binary, arguments: ["--version"], timeoutSeconds: 3),
+           out.succeeded {
+            version = out.stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: \.isNewline)
+                .first
+                .map(String.init)
+        }
 
         return EngineDetectionResult(
             engineID: id,
@@ -190,7 +207,8 @@ public struct ComfyUIAdapter: Tier3FlagGatedAdapter, Sendable {
             )
         }
         let procs = await inspector.listProcesses().filter {
-            $0.commandLine.contains("ComfyUI") || $0.commandLine.contains("comfyui")
+            let lower = $0.commandLine.lowercased()
+            return lower.contains("comfyui") || lower.contains("comfy desktop")
         }
         let sockets = await inspector.listeningSockets(forPIDs: Set(procs.map(\.pid)))
         let endpoint = sockets.first.map {
@@ -256,12 +274,14 @@ public struct WhisperCppAdapter: Tier3FlagGatedAdapter, Sendable {
     public init(
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        applicationsDirectories: [String]? = nil
     ) {
         self.inspector = ProcessInspector(
             commandRunner: commandRunner,
             homeDirectory: homeDirectory,
-            environment: environment
+            environment: environment,
+            applicationsDirectories: applicationsDirectories
         )
     }
 
@@ -356,12 +376,14 @@ public struct LocalTTSAdapter: Tier3FlagGatedAdapter, Sendable {
     public init(
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        applicationsDirectories: [String]? = nil
     ) {
         self.inspector = ProcessInspector(
             commandRunner: commandRunner,
             homeDirectory: homeDirectory,
-            environment: environment
+            environment: environment,
+            applicationsDirectories: applicationsDirectories
         )
     }
 

@@ -3,6 +3,7 @@ import Foundation
 /// How Switchboard can install or guide installation of a local AI engine on macOS Apple Silicon.
 public enum EngineInstallMethod: Codable, Sendable, Hashable {
     case homebrewFormula(String)
+    case homebrewTapFormula(tap: String, tapURL: String? = nil, formula: String)
     case homebrewCask(String)
     case uvTool(String)
     case shellSetup(command: String, description: String)
@@ -12,7 +13,7 @@ public enum EngineInstallMethod: Codable, Sendable, Hashable {
     /// Whether `SwitchboardHelper` can execute this install automatically without sudo.
     public var supportsAutomatedInstall: Bool {
         switch self {
-        case .homebrewFormula, .homebrewCask, .uvTool, .shellSetup:
+        case .homebrewFormula, .homebrewTapFormula, .homebrewCask, .uvTool, .shellSetup:
             return true
         case .manualDownload, .builtInMacOS:
             return false
@@ -23,6 +24,7 @@ public enum EngineInstallMethod: Codable, Sendable, Hashable {
     public var badgeLabel: String {
         switch self {
         case .homebrewFormula: return "Homebrew"
+        case .homebrewTapFormula: return "Homebrew Tap"
         case .homebrewCask: return "Homebrew Cask"
         case .uvTool: return "uv tool"
         case .shellSetup: return "Guided Setup"
@@ -36,6 +38,12 @@ public enum EngineInstallMethod: Codable, Sendable, Hashable {
         switch self {
         case .homebrewFormula(let formula):
             return "brew install \(formula)"
+        case .homebrewTapFormula(let tap, let tapURL, let formula):
+            let qualified = formula.contains("/") ? formula : "\(tap)/\(formula)"
+            if let tapURL, !tapURL.isEmpty {
+                return "brew tap \(tap) \(tapURL) && brew trust --formula \(qualified) && brew install \(qualified)"
+            }
+            return "brew tap \(tap) && brew trust --formula \(qualified) && brew install \(qualified)"
         case .homebrewCask(let cask):
             return "brew install --cask \(cask)"
         case .uvTool(let package):
@@ -234,13 +242,13 @@ public enum EngineInstallCatalog: Sendable {
             tier: .tier1,
             summary: "OpenAI-compatible Apple Silicon MLX server with continuous batching and prompt caching.",
             supportedFormats: [.mlx, .safetensors],
-            installMethod: .manualDownload(
-                url: "https://github.com/jundot/omlx",
-                instructions: "Install via Homebrew tap in Terminal: brew tap jundot/omlx https://github.com/jundot/omlx && brew trust --formula jundot/omlx/omlx && brew install jundot/omlx/omlx"
+            installMethod: .homebrewTapFormula(
+                tap: "jundot/omlx",
+                tapURL: "https://github.com/jundot/omlx",
+                formula: "omlx"
             ),
-            commandPreview: "brew tap jundot/omlx https://github.com/jundot/omlx && brew trust --formula jundot/omlx/omlx && brew install jundot/omlx/omlx",
             downloadURL: "https://github.com/jundot/omlx",
-            requiresManualStep: true
+            requiresManualStep: false
         ),
         EngineInstallSpec(
             engineID: .vllmMLX,
@@ -258,7 +266,11 @@ public enum EngineInstallCatalog: Sendable {
             tier: .tier1,
             summary: "Fast Apple Silicon MLX inference server with OpenAI & Anthropic APIs, built for local coding agents.",
             supportedFormats: [.mlx],
-            installMethod: .homebrewFormula("rapid-mlx"),
+            installMethod: .homebrewTapFormula(
+                tap: "raullenchai/rapid-mlx",
+                tapURL: nil,
+                formula: "rapid-mlx"
+            ),
             downloadURL: "https://github.com/raullenchai/Rapid-MLX",
             requiresManualStep: false
         ),
@@ -370,5 +382,44 @@ public enum EngineInstallCatalog: Sendable {
 
     public static func spec(for engineID: EngineID) -> EngineInstallSpec? {
         allSpecs.first { $0.engineID == engineID }
+    }
+}
+
+/// Pure diagnostic parser turning installer stdout/stderr into actionable user-facing summaries.
+public enum EngineInstallErrorParser: Sendable {
+    /// Extracts a concise, actionable failure reason from installer stdout/stderr,
+    /// explicitly surfacing Homebrew Tap Trust blocks instead of trailing help URLs.
+    public static func extractFailureSummary(stdout: String, stderr: String, exitCode: Int32) -> String {
+        let primary = stderr.isEmpty ? stdout : stderr
+        let combined = [stderr, stdout].filter { !$0.isEmpty }.joined(separator: "\n")
+        let combinedLower = combined.lowercased()
+
+        let lines = primary
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let explicitError = lines.last { line in
+            let lower = line.lowercased()
+            return lower.hasPrefix("error:") || lower.hasPrefix("fatal:")
+        }
+
+        let isTapTrustWarning = combinedLower.contains("tap trust is required")
+            || combinedLower.contains("taps are not trusted")
+            || combinedLower.contains("because it is not trusted")
+            || combinedLower.contains("docs.brew.sh/tap-trust")
+
+        if isTapTrustWarning {
+            if let explicitError {
+                return "\(explicitError) (Homebrew Tap Trust required — trust the specific formula with `brew trust --formula <user>/<tap>/<formula>`)"
+            }
+            return "Homebrew Tap Trust blocked this install — trust the specific formula with `brew trust --formula <user>/<tap>/<formula>` and retry."
+        }
+
+        if let explicitError {
+            return explicitError
+        }
+
+        return lines.last ?? "Installer exited with status \(exitCode)"
     }
 }

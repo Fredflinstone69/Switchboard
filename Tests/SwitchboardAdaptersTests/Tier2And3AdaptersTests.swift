@@ -253,4 +253,90 @@ struct Tier2And3AdaptersTests {
             try await whisper.stop()
         }
     }
+
+    @Test("ComfyUIAdapter detects both Comfy Desktop.app (Homebrew cask) and ComfyUI.app with Info.plist version and process status")
+    func comfyUIAppBundleDetectionAndProcessStatus() async throws {
+        let tempRoot = try AdapterTestFixtures.makeTempDirectory(prefix: "comfyui-test")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // 1. Homebrew cask `comfyui` / `comfy` installs `Comfy Desktop.app`
+        let desktopAppsDir = tempRoot.appendingPathComponent("apps-desktop")
+        let desktopPlistDir = desktopAppsDir.appendingPathComponent("Comfy Desktop.app/Contents")
+        try FileManager.default.createDirectory(at: desktopPlistDir, withIntermediateDirectories: true)
+        let desktopPlist: [String: Any] = [
+            "CFBundleName": "Comfy Desktop",
+            "CFBundleShortVersionString": "1.2.5",
+        ]
+        let desktopPlistData = try PropertyListSerialization.data(fromPropertyList: desktopPlist, format: .xml, options: 0)
+        try desktopPlistData.write(to: desktopPlistDir.appendingPathComponent("Info.plist"))
+
+        let stoppedCmd = MockCommandRunner { exe, _ in
+            if exe == "/bin/ps" {
+                return CommandOutput(exitCode: 0, stdout: "", stderr: "")
+            }
+            return CommandOutput(exitCode: 1, stdout: "", stderr: "")
+        }
+
+        let desktopAdapter = ComfyUIAdapter(
+            commandRunner: stoppedCmd,
+            homeDirectory: tempRoot.path,
+            environment: ["PATH": "/nonexistent"],
+            applicationsDirectories: [desktopAppsDir.path]
+        )
+
+        let desktopDetection = await desktopAdapter.detect()
+        #expect(desktopDetection.installed == true)
+        #expect(desktopDetection.version == "1.2.5")
+        #expect(desktopDetection.appBundlePath?.hasSuffix("Comfy Desktop.app") == true)
+
+        let desktopStatus = await desktopAdapter.status()
+        #expect(desktopStatus.installed == true)
+        #expect(desktopStatus.version == "1.2.5")
+        #expect(desktopStatus.state == .stopped)
+
+        // Running Comfy Desktop.app process should be detected as daemonOnly/running
+        let runningCmd = MockCommandRunner { exe, _ in
+            if exe == "/bin/ps" {
+                return CommandOutput(exitCode: 0, stdout: "9102 1 512000 /Applications/Comfy Desktop.app/Contents/MacOS/Comfy Desktop\n", stderr: "")
+            }
+            if exe == "/usr/sbin/lsof" {
+                return CommandOutput(exitCode: 0, stdout: "p9102\ncComfy\nn127.0.0.1:8188\n", stderr: "")
+            }
+            return CommandOutput(exitCode: 1, stdout: "", stderr: "")
+        }
+        let runningAdapter = ComfyUIAdapter(
+            commandRunner: runningCmd,
+            homeDirectory: tempRoot.path,
+            environment: ["PATH": "/nonexistent"],
+            applicationsDirectories: [desktopAppsDir.path]
+        )
+        let runningStatus = await runningAdapter.status()
+        #expect(runningStatus.installed == true)
+        #expect(runningStatus.daemonRunning == true)
+        #expect(runningStatus.apiServing == true)
+        #expect(runningStatus.state == .running)
+        #expect(runningStatus.endpoint?.port == 8188)
+
+        // 2. Legacy/manual `/Applications/ComfyUI.app` bundle
+        let legacyAppsDir = tempRoot.appendingPathComponent("apps-legacy")
+        let legacyPlistDir = legacyAppsDir.appendingPathComponent("ComfyUI.app/Contents")
+        try FileManager.default.createDirectory(at: legacyPlistDir, withIntermediateDirectories: true)
+        let legacyPlist: [String: Any] = [
+            "CFBundleName": "ComfyUI",
+            "CFBundleShortVersionString": "0.9.4",
+        ]
+        let legacyPlistData = try PropertyListSerialization.data(fromPropertyList: legacyPlist, format: .xml, options: 0)
+        try legacyPlistData.write(to: legacyPlistDir.appendingPathComponent("Info.plist"))
+
+        let legacyAdapter = ComfyUIAdapter(
+            commandRunner: stoppedCmd,
+            homeDirectory: tempRoot.path,
+            environment: ["PATH": "/nonexistent"],
+            applicationsDirectories: [legacyAppsDir.path]
+        )
+        let legacyDetection = await legacyAdapter.detect()
+        #expect(legacyDetection.installed == true)
+        #expect(legacyDetection.version == "0.9.4")
+        #expect(legacyDetection.appBundlePath?.hasSuffix("ComfyUI.app") == true)
+    }
 }

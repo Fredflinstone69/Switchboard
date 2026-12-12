@@ -56,15 +56,21 @@ public struct ProcessInspector: Sendable {
     public let commandRunner: any CommandRunnerProtocol
     public let homeDirectory: String
     public let environment: [String: String]
+    public let applicationsDirectories: [String]
 
     public init(
         commandRunner: any CommandRunnerProtocol = SystemCommandRunner(),
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        applicationsDirectories: [String]? = nil
     ) {
         self.commandRunner = commandRunner
         self.homeDirectory = homeDirectory
         self.environment = environment
+        self.applicationsDirectories = applicationsDirectories ?? [
+            "/Applications",
+            (homeDirectory as NSString).appendingPathComponent("Applications"),
+        ]
     }
 
     /// Expands a leading `~` using this inspector's configured `homeDirectory`.
@@ -207,14 +213,12 @@ public struct ProcessInspector: Sendable {
         return nil
     }
 
-    /// Finds an installed `.app` bundle across `/Applications` and `~/Applications`.
+    /// Finds an installed `.app` bundle across `/Applications` and `~/Applications` (or configured `applicationsDirectories`).
     public func findAppBundle(named bundleName: String, additionalPaths: [String] = []) -> String? {
         let fm = FileManager.default
         let normalizedName = bundleName.hasSuffix(".app") ? bundleName : "\(bundleName).app"
-        let candidates = additionalPaths.map { expandPath($0) } + [
-            "/Applications/\(normalizedName)",
-            expandPath("~/Applications/\(normalizedName)"),
-        ]
+        let candidates = additionalPaths.map { expandPath($0) }
+            + applicationsDirectories.map { (expandPath($0) as NSString).appendingPathComponent(normalizedName) }
         for path in candidates {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {

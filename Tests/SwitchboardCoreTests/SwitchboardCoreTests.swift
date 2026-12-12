@@ -257,12 +257,78 @@ struct SwitchboardCoreTests {
         #expect(EngineInstallCatalog.spec(for: .ollama)?.installMethod == .homebrewCask("ollama"))
         #expect(EngineInstallCatalog.spec(for: .llamaCpp)?.installMethod == .homebrewFormula("llama.cpp"))
         #expect(EngineInstallCatalog.spec(for: .mlxLM)?.installMethod == .uvTool("mlx-lm"))
-        #expect(EngineInstallCatalog.spec(for: .rapidMLX)?.installMethod == .homebrewFormula("rapid-mlx"))
+        #expect(
+            EngineInstallCatalog.spec(for: .rapidMLX)?.installMethod == .homebrewTapFormula(
+                tap: "raullenchai/rapid-mlx",
+                tapURL: nil,
+                formula: "rapid-mlx"
+            )
+        )
         #expect(EngineInstallCatalog.spec(for: .rapidMLX)?.downloadURL == "https://github.com/raullenchai/Rapid-MLX")
         #expect(EngineInstallCatalog.spec(for: .strata)?.downloadURL == "https://github.com/Niko1221/Strata/releases/latest")
         #expect(EngineInstallCatalog.spec(for: .appleFoundationModels)?.installMethod == .builtInMacOS)
         #expect(EngineInstallCatalog.spec(for: .huggingFaceCache)?.supportsAutomatedInstall == true)
+        #expect(
+            EngineInstallCatalog.spec(for: .oMLX)?.installMethod == .homebrewTapFormula(
+                tap: "jundot/omlx",
+                tapURL: "https://github.com/jundot/omlx",
+                formula: "omlx"
+            )
+        )
         #expect(EngineInstallCatalog.spec(for: .oMLX)?.commandPreview?.contains("jundot/omlx") == true)
+    }
+
+    @Test("Rapid-MLX and oMLX use formula-scoped Homebrew Tap Trust and error parser surfaces tap-trust blocks")
+    func homebrewTapTrustFormulaSpecsAndDiagnostics() throws {
+        let rapidSpec = try #require(EngineInstallCatalog.spec(for: .rapidMLX))
+        #expect(rapidSpec.supportsAutomatedInstall == true)
+        #expect(rapidSpec.requiresManualStep == false)
+        #expect(rapidSpec.installMethod.badgeLabel == "Homebrew Tap")
+        #expect(
+            rapidSpec.commandPreview
+                == "brew tap raullenchai/rapid-mlx && brew trust --formula raullenchai/rapid-mlx/rapid-mlx && brew install raullenchai/rapid-mlx/rapid-mlx"
+        )
+
+        let omlxSpec = try #require(EngineInstallCatalog.spec(for: .oMLX))
+        #expect(omlxSpec.supportsAutomatedInstall == true)
+        #expect(omlxSpec.requiresManualStep == false)
+        #expect(omlxSpec.installMethod.badgeLabel == "Homebrew Tap")
+        #expect(
+            omlxSpec.commandPreview
+                == "brew tap jundot/omlx https://github.com/jundot/omlx && brew trust --formula jundot/omlx/omlx && brew install jundot/omlx/omlx"
+        )
+
+        // Never trust whole taps; must always be formula-scoped `--formula`.
+        for spec in [rapidSpec, omlxSpec] {
+            let preview = try #require(spec.commandPreview)
+            #expect(preview.contains("brew trust --formula "))
+        }
+
+        // Verify Tap Trust stderr produces an actionable summary instead of trailing docs URL.
+        let tapTrustStderr = """
+        Warning: The following taps are not trusted:
+          raullenchai/rapid-mlx
+        Homebrew is currently ignoring formulae, casks and commands from these taps because tap trust is required.
+        Error: No available formula with the name "raullenchai/rapid-mlx/rapid-mlx".
+        For more information, see:
+          https://docs.brew.sh/Tap-Trust
+        """
+        let summary = EngineInstallErrorParser.extractFailureSummary(stdout: "", stderr: tapTrustStderr, exitCode: 1)
+        #expect(summary.contains("Tap Trust"))
+        #expect(summary.contains("brew trust --formula"))
+        #expect(summary.contains("Error: No available formula"))
+
+        // Verify Tier3FeatureFlags per-engine helpers.
+        var flags = Tier3FeatureFlags()
+        #expect(flags.isEnabled(for: .comfyUI) == false)
+        #expect(flags.isEnabled(for: .drawThings) == false)
+        #expect(flags.isEnabled(for: .whisperCpp) == false)
+        #expect(flags.isEnabled(for: .localTTS) == false)
+        #expect(flags.isEnabled(for: .ollama) == true)
+        #expect(flags.enable(for: .comfyUI) == true)
+        #expect(flags.enable(for: .comfyUI) == false)
+        #expect(flags.isEnabled(for: .comfyUI) == true)
+        #expect(flags.anyEnabled == true)
     }
 
     @Test("InstallerIPCRequest and EngineInstallJob round-trip cleanly via SwitchboardIPCCodec")
